@@ -1,0 +1,22 @@
+{
+  "default": null,
+  "permission": [
+    {
+      "identifier": "allow-custom-commands",
+      "description": "Allow-custom-backend-commands",
+      "commands": {
+        "allow": [
+          "get_system_paths",
+          "scan_path",
+          "delete_files",
+          "get_sub_directories",
+          "prepare_scan",
+          "cancel_scan",
+          "get_zip_info",
+          "open_in_explorer"
+        ],
+        "deny": []
+      }
+    }
+  ]
+}

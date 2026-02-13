@@ -1,0 +1,17 @@
+{
+  "name": "massive-data-intelligence-cleaner",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "serve": "npx serve src/ui -p 1420",
+    "lint": "eslint \"src/**/*.{js,jsx,ts,tsx}\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0-rc.18",
+    "eslint": "^8.57.0",
+    "typescript": "^5.5.0"
+  }
+}

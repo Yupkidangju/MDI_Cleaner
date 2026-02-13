@@ -1,0 +1,13 @@
+# D3D Protocol Ignore Rules
+*.md
+!README.md
+!CHANGELOG.md
+!BUILD_GUIDE.md
+
+# Build artifacts
+/target
+/src-tauri/target
+/output
+node_modules
+.DS_Store
+*.log

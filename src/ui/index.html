@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MDI Cleaner</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+
+<body>
+  <div id="app" class="app">
+
+    <!-- [v1.0.0] 타이틀 바 -->
+    <header class="titlebar">
+      <div class="brand">
+        <span class="brand-icon">⚡</span>
+        <span class="brand-name">MDI Cleaner</span>
+        <span class="brand-ver">v1.0</span>
+      </div>
+    </header>
+
+    <!-- [v1.0.0] 도구 모음 -->
+    <div class="toolbar">
+      <button id="btn-scan" class="btn btn-primary">
+        <span class="btn-ico">▶</span>
+        <span data-i18n="scan">Scan</span>
+      </button>
+      <button id="btn-cancel" class="btn btn-danger" hidden>
+        <span class="btn-ico">■</span>
+        <span data-i18n="cancelScan">Cancel</span>
+      </button>
+      <div class="toolbar-path">
+        <span class="path-ico">📁</span>
+        <input id="path-input" type="text" readonly data-i18n-placeholder="pathPlaceholder"
+          placeholder="Select a folder to scan..." />
+      </div>
+      <button id="btn-settings" class="btn btn-ghost btn-sq" title="Settings">⚙</button>
+    </div>
+
+    <!-- [v1.0.0] 메인: 2패널 레이아웃 -->
+    <main class="main-grid">
+
+      <!-- 좌측: 폴더 트리 -->
+      <aside class="panel panel-tree">
+        <div class="panel-hd">
+          <span>📂</span>
+          <span data-i18n="folders">Folders</span>
+        </div>
+        <div id="tree" class="tree"></div>
+      </aside>
+
+      <!-- 우측: 스캔 결과 -->
+      <section class="panel panel-results">
+        <div class="panel-hd">
+          <span>📋</span>
+          <span data-i18n="scanResults">Scan Results</span>
+          <div class="search-wrap">
+            <span class="search-ico">🔍</span>
+            <input id="search-input" type="text" data-i18n-placeholder="searchPlaceholder"
+              placeholder="Search files..." />
+            <button id="btn-search-clear" class="btn-x" hidden>✕</button>
+          </div>
+          <!-- [v1.0.0] 필터 드롭다운 -->
+          <select id="filter-ext" class="sel sel-sm" title="Filter by type">
+            <option value="all" data-i18n="filterAll">All Types</option>
+            <option value="image">🖼 Images</option>
+            <option value="video">🎬 Videos</option>
+            <option value="audio">🎵 Audio</option>
+            <option value="document">📄 Documents</option>
+            <option value="archive">📦 Archives</option>
+          </select>
+          <!-- [v1.0.0] 크기 필터 -->
+          <select id="filter-size" class="sel sel-sm" title="Filter by size">
+            <option value="all" data-i18n="sizeAll">All Sizes</option>
+            <option value="100mb" data-i18n="sizeOver100">100MB+</option>
+            <option value="10mb" data-i18n="sizeOver10">10MB+</option>
+            <option value="1mb" data-i18n="sizeOver1">1MB+</option>
+            <option value="under1mb" data-i18n="sizeUnder1">Under 1MB</option>
+          </select>
+          <!-- [v1.0.0] 정렬 드롭다운 -->
+          <select id="sort-select" class="sel sel-sm" title="Sort groups">
+            <option value="score" data-i18n="sortScore">By Similarity</option>
+            <option value="savings" data-i18n="sortSavings">By Savings</option>
+            <option value="count" data-i18n="sortCount">By File Count</option>
+            <option value="name" data-i18n="sortName">By Name</option>
+          </select>
+        </div>
+
+        <!-- 컬럼 헤더 -->
+        <div class="list-hd">
+          <label class="cell-chk">
+            <input type="checkbox" id="chk-all" />
+            <span class="cmark"></span>
+          </label>
+          <div class="cell-name" data-i18n="colName">Name</div>
+          <div class="cell-size" data-i18n="colSize">Size</div>
+          <div class="cell-date" data-i18n="colDate">Date</div>
+        </div>
+
+        <!-- 파일 리스트 (가상 스크롤) -->
+        <div id="file-list" class="file-list"></div>
+
+        <!-- [v1.0.0] 액션 바 강화 -->
+        <div class="action-bar">
+          <button id="btn-auto-select" class="btn btn-accent" disabled title="Auto-select duplicates">
+            🤖 <span data-i18n="autoSelect">Auto Select</span>
+          </button>
+          <button id="btn-delete" class="btn btn-danger" disabled>
+            🗑 <span data-i18n="deleteSelected">Delete Selected</span>
+            <span id="badge-del" class="badge" hidden></span>
+          </button>
+          <button id="btn-undo" class="btn btn-ghost" disabled>
+            ↩ <span data-i18n="undo">Undo</span>
+          </button>
+          <div class="action-spacer"></div>
+          <div id="savings-display" class="savings-display" hidden>
+            💾 <span id="savings-text">0 B saved</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- [v1.0.0] 우측: 미리보기 패널 -->
+      <aside id="preview-panel" class="panel panel-preview" hidden>
+        <div class="panel-hd">
+          <span>👁</span>
+          <span data-i18n="preview">Preview</span>
+          <button id="btn-preview-close" class="btn-x" style="margin-left:auto">✕</button>
+        </div>
+        <div id="preview-content" class="preview-content">
+          <div class="empty-state">
+            <div class="empty-icon">🔍</div>
+            <div data-i18n="previewHint">Click a file to preview</div>
+          </div>
+        </div>
+        <div id="preview-meta" class="preview-meta"></div>
+      </aside>
+    </main>
+
+    <!-- [v1.0.0] 상태바 -->
+    <footer class="statusbar">
+      <div class="st-item"><span id="st-dot" class="st-dot"></span><span id="st-text" data-i18n="ready">Ready</span>
+      </div>
+      <div class="st-sep">|</div>
+      <div class="st-item" id="st-scanned"></div>
+      <div class="st-sep">|</div>
+      <div class="st-item" id="st-groups"></div>
+      <div class="st-sep">|</div>
+      <div class="st-item" id="st-selected"></div>
+    </footer>
+
+    <!-- [v1.0.0] Settings 모달 -->
+    <div id="modal-settings" class="modal-overlay" hidden>
+      <div class="modal">
+        <div class="modal-hd">
+          <h2 data-i18n="settings">Settings</h2>
+          <button id="btn-settings-close" class="btn btn-ghost btn-sq">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="setting-row">
+            <div class="setting-label">🌐 <span data-i18n="language">Language</span></div>
+            <select id="lang-select" class="sel">
+              <option value="en">English</option>
+              <option value="ko">한국어</option>
+              <option value="ja">日本語</option>
+              <option value="zh-TW">繁體中文</option>
+              <option value="zh-CN">简体中文</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-ft">
+          <button id="btn-settings-done" class="btn btn-primary" data-i18n="close">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- [v1.0.0] 확인 다이얼로그 -->
+    <div id="modal-confirm" class="modal-overlay" hidden>
+      <div class="modal modal-sm">
+        <div class="modal-hd">
+          <h2 id="confirm-title"></h2>
+        </div>
+        <div class="modal-body">
+          <p id="confirm-msg"></p>
+        </div>
+        <div class="modal-ft">
+          <button id="btn-cfm-cancel" class="btn btn-ghost" data-i18n="cancel">Cancel</button>
+          <button id="btn-cfm-ok" class="btn btn-danger" data-i18n="confirm">Confirm</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- [v1.0.0] 스캔 프로그레스 오버레이 -->
+    <div id="scan-overlay" class="scan-overlay" hidden>
+      <div class="scan-card">
+        <div class="scan-title">
+          <span class="scan-spinner"></span>
+          <span data-i18n="scanning">Scanning...</span>
+        </div>
+        <div class="prog-track">
+          <div id="prog-fill" class="prog-fill"></div>
+        </div>
+        <div class="scan-pct" id="scan-pct">0%</div>
+        <div class="scan-stats">
+          <div class="scan-stat-row">
+            <span class="scan-label" id="scan-label-total">Total files</span>
+            <span class="scan-val" id="scan-val-total">—</span>
+          </div>
+          <div class="scan-stat-row">
+            <span class="scan-label" id="scan-label-done">Processed</span>
+            <span class="scan-val" id="scan-val-done">—</span>
+          </div>
+          <div class="scan-stat-row">
+            <span class="scan-label" id="scan-label-remain">Remaining</span>
+            <span class="scan-val" id="scan-val-remain">—</span>
+          </div>
+          <div class="scan-stat-row">
+            <span class="scan-label" id="scan-label-speed">Speed</span>
+            <span class="scan-val" id="scan-val-speed">—</span>
+          </div>
+          <div class="scan-stat-row">
+            <span class="scan-label" id="scan-label-elapsed">Elapsed</span>
+            <span class="scan-val" id="scan-val-elapsed">0s</span>
+          </div>
+          <div class="scan-stat-row">
+            <span class="scan-label" id="scan-label-eta">ETA</span>
+            <span class="scan-val" id="scan-val-eta">—</span>
+          </div>
+        </div>
+        <div id="scan-info" class="scan-info"></div>
+        <button id="btn-scan-cancel" class="btn btn-danger scan-cancel-btn">
+          <span class="btn-ico">■</span>
+          <span data-i18n="cancelScan">Cancel</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- [v1.0.0] 토스트 컨테이너 -->
+    <div id="toast-box" class="toast-box"></div>
+
+    <!-- [v1.0.0] 컨텍스트 메뉴 -->
+    <div id="ctx-menu" class="ctx-menu" hidden></div>
+
+  </div>
+  <script src="./app.js"></script>
+</body>
+
+</html>
