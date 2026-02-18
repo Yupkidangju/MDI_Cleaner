@@ -10,6 +10,7 @@
           "scan_path",
           "delete_files",
           "get_sub_directories",
+          "list_directory",
           "prepare_scan",
           "cancel_scan",
           "get_zip_info",

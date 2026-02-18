@@ -281,6 +281,68 @@ fn get_sub_directories(path: String) -> Result<Vec<SystemPath>, String> {
     Ok(dirs)
 }
 
+// [v2.0.0] 디렉토리 내용 목록 — 파일 관리자용
+// 파일과 폴더 모두 반환하며 메타데이터(크기, 날짜, 디렉토리 여부) 포함
+#[derive(Serialize, Clone)]
+struct DirEntry {
+    name: String,
+    path: String,
+    #[serde(rename = "isDir")]
+    is_dir: bool,
+    size: u64,
+    date: String,
+}
+
+#[tauri::command]
+fn list_directory(path: String) -> Result<Vec<DirEntry>, String> {
+    let p = PathBuf::from(&path);
+    if !p.is_dir() {
+        return Err("지정된 경로가 디렉토리가 아닙니다".to_string());
+    }
+
+    let mut entries = Vec::new();
+    let read_dir = std::fs::read_dir(&p).map_err(|e| format!("디렉토리 읽기 실패: {}", e))?;
+
+    for entry in read_dir.flatten() {
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(_) => continue, // 접근 불가 항목 건너뛰기
+        };
+
+        let name = entry.file_name().to_str().unwrap_or("?").to_string();
+
+        let is_dir = meta.is_dir();
+        let size = if is_dir { 0 } else { meta.len() };
+
+        // 수정일 포맷팅
+        let date = meta
+            .modified()
+            .ok()
+            .and_then(|t| {
+                let dt: chrono::DateTime<chrono::Local> = t.into();
+                Some(dt.format("%Y-%m-%d %H:%M").to_string())
+            })
+            .unwrap_or_default();
+
+        entries.push(DirEntry {
+            name,
+            path: entry.path().to_string_lossy().to_string(),
+            is_dir,
+            size,
+            date,
+        });
+    }
+
+    // 디렉토리 먼저, 그 다음 이름순 정렬
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    Ok(entries)
+}
+
 // [v0.2.0] ZIP 파일 내용 읽기 명령
 #[tauri::command]
 fn get_zip_info(path: String) -> Result<ZipInfo, String> {
@@ -377,6 +439,7 @@ fn run_tauri() {
             delete_files,
             get_system_paths,
             get_sub_directories,
+            list_directory,
             prepare_scan,
             cancel_scan,
             get_zip_info,

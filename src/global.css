@@ -1,0 +1,335 @@
+/* ================================================================
+   MDI Cleaner v2.0.0 — 글로벌 스타일
+   디자인 원칙: 깔끔/기능적/사무적, 명도대비 5:4:1
+   ================================================================ */
+
+/* [v2.0.0] CSS 커스텀 속성 — 명도대비 5:4:1 기반 색상 시스템
+   배경(5): #1e1e1e ~ #2d2d2d
+   중간(4): #3c3c3c ~ #505050
+   전경/텍스트(1): #e0e0e0 ~ #ffffff
+   대비비율: 텍스트 #e0e0e0 on #1e1e1e = 약 12.6:1 (WCAG AAA 충족) */
+
+:root {
+    /* ── 배경 레이어 (명도 5 기준) ── */
+    --bg-base: #1e1e1e;
+    /* 최하단 배경 */
+    --bg-surface: #252526;
+    /* 패널/카드 배경 */
+    --bg-elevated: #2d2d2d;
+    /* 호버/활성 배경 */
+    --bg-overlay: #333333;
+    /* 모달/오버레이 배경 */
+
+    /* ── 중간 톤 (명도 4 기준) ── */
+    --border-subtle: #3c3c3c;
+    /* 기본 구분선 */
+    --border-strong: #505050;
+    /* 강조 구분선 */
+    --bg-hover: #2a2d2e;
+    /* 호버 배경 */
+    --bg-active: #37373d;
+    /* 활성/선택 배경 */
+    --bg-selected: #264f78;
+    /* 선택된 항목 배경 */
+
+    /* ── 전경/텍스트 (명도 1 기준) ── */
+    --text-primary: #e0e0e0;
+    /* 주 텍스트 — 대비 12.6:1 */
+    --text-secondary: #a0a0a0;
+    /* 보조 텍스트 — 대비 6.3:1 */
+    --text-muted: #707070;
+    /* 비활성 텍스트 — 대비 3.5:1 */
+    --text-bright: #ffffff;
+    /* 강조 텍스트 */
+
+    /* ── 기능 색상 ── */
+    --accent: #4a9eff;
+    /* 포인트 컬러 — 차갑고 사무적인 블루 */
+    --accent-hover: #5aabff;
+    --accent-dim: #2a5a8f;
+    --success: #4ec970;
+    /* 성공 */
+    --warning: #e8a838;
+    /* 경고 */
+    --error: #f14c4c;
+    /* 오류 */
+    --info: #4a9eff;
+    /* 정보 */
+
+    /* ── 크기/간격 ── */
+    --menu-h: 30px;
+    /* 메뉴바 높이 */
+    --ribbon-h: 48px;
+    /* 리본 높이 */
+    --tab-h: 32px;
+    /* 탭 높이 */
+    --addr-h: 32px;
+    /* 주소바 높이 */
+    --status-h: 24px;
+    /* 상태바 높이 */
+    --tree-w: 220px;
+    /* 트리 기본 너비 */
+    --row-h: 28px;
+    /* 파일 행 높이 */
+    --font-size: 13px;
+    /* 기본 폰트 크기 */
+    --font-size-sm: 11px;
+    /* 작은 폰트 */
+    --font-size-xs: 10px;
+    /* 최소 폰트 */
+    --radius: 3px;
+    /* 기본 라운딩 — 사무적이므로 최소 */
+    --gap: 4px;
+    /* 기본 간격 */
+}
+
+/* ── 리셋 ── */
+*,
+*::before,
+*::after {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    font-family: 'Segoe UI', -apple-system, sans-serif;
+    font-size: var(--font-size);
+    color: var(--text-primary);
+    background: var(--bg-base);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+}
+
+/* ── 스크롤바 — 사무적 스타일 ── */
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+::-webkit-scrollbar-track {
+    background: var(--bg-surface);
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--text-muted);
+}
+
+/* ── 공통 버튼 ── */
+button {
+    font-family: inherit;
+    font-size: var(--font-size);
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius);
+    padding: 4px 10px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap);
+    white-space: nowrap;
+    transition: background 0.1s;
+}
+
+button:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+}
+
+button:active {
+    background: var(--bg-active);
+}
+
+button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--text-bright);
+}
+
+button.primary:hover {
+    background: var(--accent-hover);
+}
+
+/* ── 공통 입력 ── */
+input[type="text"] {
+    font-family: inherit;
+    font-size: var(--font-size);
+    color: var(--text-primary);
+    background: var(--bg-base);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius);
+    padding: 4px 8px;
+    outline: none;
+}
+
+input[type="text"]:focus {
+    border-color: var(--accent);
+}
+
+/* ── 토스트 알림 ── */
+.toast-container {
+    position: fixed;
+    bottom: 40px;
+    right: 16px;
+    z-index: 9999;
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 6px;
+}
+
+.toast {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-radius: var(--radius);
+    background: var(--bg-overlay);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: var(--font-size);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+    animation: toast-in 0.2s ease;
+    max-width: 400px;
+}
+
+.toast.removing {
+    animation: toast-out 0.2s ease forwards;
+}
+
+.toast.success {
+    border-left: 3px solid var(--success);
+}
+
+.toast.error {
+    border-left: 3px solid var(--error);
+}
+
+.toast.warning {
+    border-left: 3px solid var(--warning);
+}
+
+.toast.info {
+    border-left: 3px solid var(--info);
+}
+
+.toast-close {
+    margin-left: auto;
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 14px;
+}
+
+@keyframes toast-in {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes toast-out {
+    from {
+        opacity: 1;
+    }
+
+    to {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+}
+
+/* ── 모달 오버레이 ── */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+}
+
+.modal-box {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    padding: 20px;
+    min-width: 320px;
+    max-width: 600px;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+}
+
+.modal-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-bright);
+    margin-bottom: 12px;
+}
+
+.modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+/* ── 컨텍스트 메뉴 ── */
+.ctx-menu {
+    position: fixed;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    padding: 4px 0;
+    min-width: 180px;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+    z-index: 2000;
+}
+
+.ctx-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 16px;
+    cursor: pointer;
+    font-size: var(--font-size);
+    color: var(--text-primary);
+}
+
+.ctx-item:hover {
+    background: var(--bg-selected);
+}
+
+.ctx-sep {
+    height: 1px;
+    margin: 4px 8px;
+    background: var(--border-subtle);
+}
+
+.ctx-shortcut {
+    margin-left: auto;
+    color: var(--text-muted);
+    font-size: var(--font-size-sm);
+}

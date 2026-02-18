@@ -1,5 +1,33 @@
 # 변경 로그
 
+## [2.0.0-alpha] - 2026-02-18
+
+### 추가
+- **Vite + Svelte 5 프론트엔드 전환**: Vanilla JS에서 Svelte 5 Runes 기반 컴포넌트 아키텍처로 전면 재작성
+- **Commander 스타일 듀얼 패널 UI**: 좌/우 독립 파일 패널, 리사이징, 탭 관리 (추가/닫기)
+- **폴더 트리 사이드바**: 시스템 경로(Home/Desktop/Documents/Downloads) + 드라이브 목록, 비동기 하위 디렉토리 로드
+- **파일 목록 패널**: 정렬 가능 컬럼(이름/크기/날짜/종류), Ctrl+클릭 다중 선택, 폴더 더블클릭 진입
+- **주소바 네비게이션**: 뒤로/앞으로/위로 히스토리, 경로 직접 편집
+- **패널별 검색 필터**: 실시간 파일명 필터링
+- **리본 툴바**: File Ops / Analysis / View 그룹 구성
+- **상단 메뉴바**: File / Edit / View / Tools / Help
+- **글로벌 상태바**: 활성 패널, 경로, 캐시 상태 표시
+- **토스트 알림 시스템**: 컴포넌트화, 전역 `window.__mdi_toast` 접근
+- **우클릭 컨텍스트 메뉴**: 전역 `window.__mdi_ctxmenu` 접근
+- **관리자 권한 폴더 접근 시 토스트 알림**: 🔒 아이콘으로 권한 부족 안내
+- **`list_directory` Rust 커맨드**: 파일/폴더 메타데이터(이름, 크기, 수정일, 유형) 반환
+- **5개 국어 i18n store**: Svelte 5 reactive store, 파일 관리자 관련 신규 키 80+ 추가
+
+### 변경 (Breaking)
+- **프론트엔드 전면 전환**: Vanilla JS → Vite + Svelte 5
+- **빌드 시스템**: Tauri가 Vite dev 서버를 자동 실행 (`beforeDevCommand: npm run dev`)
+- **프론트엔드 출력**: `dist/` 디렉토리 (기존 `src/ui/` 직접 참조 방식에서 변경)
+- **기존 UI 백업**: `src/ui_v1_backup/`에 보존
+
+### 기술 노트
+- Svelte 5에서 `$derived` + `bind:` 체인의 반응성 끊김 이슈 발견 → 읽기 전용 prop + `onNavigate` 콜백 패턴으로 해결
+- Tauri v2 ACL: 새 커맨드 추가 시 `permissions/allow-custom-commands.json`에 등록 필수
+
 ## [1.1.0] - 2026-02-13
 
 ### 추가

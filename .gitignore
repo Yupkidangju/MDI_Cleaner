@@ -8,6 +8,13 @@
 /target
 /src-tauri/target
 /output
+/dist
 node_modules
 .DS_Store
 *.log
+
+# Svelte / Vite
+.svelte-kit
+
+# v1 UI 백업 (브랜치 전환 작업 중)
+/src/ui_v1_backup
