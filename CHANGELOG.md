@@ -1,5 +1,50 @@
 # 변경 로그
 
+## [2.0.0-alpha.3] - 2026-02-18
+
+### 추가
+- **ScanView.svelte**: v1.1.0 유사도 스캔 기능을 Svelte 5 컴포넌트로 완전 이식
+  - 그룹핑 뷰: 유사도 점수 배지(고/중/저), 그룹 접기/펼치기, 파일 체크박스 선택
+  - 프로그레스 오버레이: 2단계(해싱→그룹핑) 진행률, 속도, ETA, 경과시간 실시간 표시
+  - 자동 선택: 최신 날짜 + 최대 크기 파일 보존, 나머지 자동 체크
+  - 필터/정렬: 파일 유형(image/video/audio/document/archive), 크기, 유사도순/절약량순/파일수순/이름순
+  - Undo: 삭제 작업 되돌리기 스택
+  - 절약 용량 표시: 선택된 파일 용량 합산
+  - 키보드 단축키: Ctrl+A(전체선택), Delete(삭제), Ctrl+Z(Undo), Escape(선택해제)
+- **Ribbon Scan 버튼 연결**: 📊 Scan 클릭 → 활성 패널 경로로 ScanView 실행
+- **App.svelte 전역 스캔 상태**: `window.__mdi_startScan` 전역 함수로 어디서든 스캔 실행 가능
+- **컨텍스트 메뉴 유사도 스캔**: 폴더 트리 / 파일 패널에서 폴더 우클릭 → "📊 유사도 스캔" 항목으로 스캔 트리거 가능
+- **스캔 경로 우선순위**: 1순위 컨텍스트 메뉴 클릭 폴더, 2순위 활성 패널 현재 경로
+- **가상 스크롤 (FilePane)**: 10만+ 파일도 버벅임 없이 표시. ROW_H(28px) 기반 계산, ±10행 오버스캔 버퍼, ResizeObserver 뷰포트 추적, 경로 변경 시 스크롤 초기화
+- **반대쪽 패널 자동 새로고침**: ScanView에서 복사/이동 완료 후 `mdi-pane-refresh` 이벤트 발행 → 해당 패널 자동 리로드
+- **드래그 & 드롭**: 커스텀 마우스 기반 DnD (Tauri WebView2 호환). Ctrl=복사, 기본=이동.
+  - FilePane: 파일 행 드래그 → 반대쪽 패널 드롭, 드롭존 하이라이트(파선/색상)
+  - FolderTree: 트리 노드에 드롭 지원, 노드 하이라이트
+  - 드롭 후 양쪽 패널 자동 새로고침 (50ms 대기 + 대소문자 무관 경로 비교)
+  - 프로그레스 오버레이 표시
+- **전역 타입 선언 (global.d.ts)**: `__mdi_toast`, `__mdi_clipboard`, `__mdi_dragging` 등 Window 확장 타입 정의로 TypeScript 린트 에러 일괄 해결
+
+### 변경
+- `audit_roadmap.md` 10단계 완료 처리, 11단계 유사도 스캔 통합 항목 체크
+- **ScanView 닫기 버튼**: `✕` 아이콘 → `📂 파일뷰로 돌아가기` 텍스트 버튼으로 변경 (직관성 향상)
+
+### 수정
+- **스캔 취소 후 재시작 버그**: `$effect`에서 `scanPath && files.length === 0 && !isScanning` 조건이 취소 후 재충족되어 스캔이 무한 반복되던 문제 → `scanAttempted` 플래그로 1회만 자동 시작
+
+## [2.0.0-alpha.2] - 2026-02-18
+
+### 추가
+- **파일 충돌 해결 다이얼로그 (ConflictDialog)**: 복사/이동 시 동일명 파일 존재 시 사용자에게 선택지 제공 (🔄 덮어쓰기, 📝 이름 변경, ⏭ 건너뛰기, ⛔ 취소)
+- **"모두 적용" 체크박스**: 복수 파일 충돌 시 남은 항목에 동일 선택 일괄 적용 (overwrite_all/rename_all/skip_all)
+- **이벤트 기반 취소 이중 경로**: `emit("cancel-file-op")` 이벤트 + `cmd("cancel_file_op")` 커맨드 병행 — IPC 큐 대기 문제 해결
+- **`ask_conflict_resolution()` Rust 헬퍼**: mpsc 채널로 spawn_blocking thread ↔ 프론트엔드 이벤트 동기화
+- **`cancel_file_op` ACL 등록**: Tauri v2 permissions에 누락된 커맨드 추가
+
+### 수정
+- **취소 버튼 미작동 버그**: `cancel_file_op`이 ACL 허용 목록에 누락되어 프론트엔드 invoke가 차단되던 문제 해결
+- **충돌 시 자동 이름변경 버그**: `auto_rename` 하드코딩 → 사용자 선택 다이얼로그로 교체
+- **ConflictDialog 중복 인스턴스**: FilePane당 1개씩 생기던 문제 → App.svelte 싱글턴으로 이전
+
 ## [2.0.0-alpha] - 2026-02-18
 
 ### 추가
@@ -9,7 +54,7 @@
 - **파일 목록 패널**: 정렬 가능 컬럼(이름/크기/날짜/종류), Ctrl+클릭 다중 선택, 폴더 더블클릭 진입
 - **주소바 네비게이션**: 뒤로/앞으로/위로 히스토리, 경로 직접 편집
 - **패널별 검색 필터**: 실시간 파일명 필터링
-- **리본 툴바**: File Ops / Analysis / View 그룹 구성
+- **리본 툴바**: File Ops / Analysis / View 그룹 구성 + 실제 파일 작업 함수 연동
 - **상단 메뉴바**: File / Edit / View / Tools / Help
 - **글로벌 상태바**: 활성 패널, 경로, 캐시 상태 표시
 - **토스트 알림 시스템**: 컴포넌트화, 전역 `window.__mdi_toast` 접근
@@ -17,6 +62,31 @@
 - **관리자 권한 폴더 접근 시 토스트 알림**: 🔒 아이콘으로 권한 부족 안내
 - **`list_directory` Rust 커맨드**: 파일/폴더 메타데이터(이름, 크기, 수정일, 유형) 반환
 - **5개 국어 i18n store**: Svelte 5 reactive store, 파일 관리자 관련 신규 키 80+ 추가
+- **파일 작업 5개 Rust 커맨드**: copy_files, move_files, rename_item, create_directory, delete_items
+- **전역 클립보드 (window.__mdi_clipboard)**: 좌/우 패널 간 복사-붙여넣기 지원
+- **인라인 이름변경 (F2)**: 파일 행에서 직접 편집, ESC로 취소 가능
+- **새 폴더 생성 (Ctrl+N)**: 인라인 행으로 즉시 생성
+- **삭제 확인 다이얼로그 (ConfirmDialog)**: 파괴적 작업 전 사용자 승인 필수
+- **마우스 사이드 버튼**: button 3/4로 뒤로/앞으로 탐색
+- **트리→패널 실시간 동기화**: 파일 변경 시 트리 캐시 자동 무효화
+- **트리 컨텍스트 메뉴**: 복사/붙여넣기/삭제/새폴더/새로고침
+- **마우스 드래그 대량 선택**: 파일 행 위에서 마우스 드래그로 범위 선택
+- **Shift+클릭 범위 선택**: 앵커 기반 — 시작점 클릭 후 Shift+끝점 클릭으로 범위 갱신
+- **파일/폴더 속성 다이얼로그**: 우클릭 → 속성에서 이름, 종류, 크기, 파일/폴더 수, 생성일/수정일/접근일, 읽기전용 표시
+- **`get_item_properties` Rust 커맨드**: 디렉토리 재귀 카운팅 (파일 수, 폴더 수, 총 크기), 단일 파일 메타데이터 반환
+- **이름변경 자동 포커스**: F2 시 입력창에 즉시 포커스 + 확장자 앞까지 자동 선택 (Windows 탐색기 동일 동작)
+- **트리 컨텍스트 메뉴 속성**: FolderTree에서도 폴더 속성 조회 가능
+- **속성 조회 실시간 프로그레스**: 대용량 폴더 스캔 시 무한 프로그레스 바 + 파일/폴더/크기 실시간 카운터 표시 (Tauri 이벤트 스트리밍)
+- **파일 복사/이동 실시간 프로그레스**: 확정적 프로그레스 바(%) + 현재 파일명 + 누적 바이트 표시 (`FileOpProgress.svelte` + `file-op-progress` Tauri 이벤트)
+
+### 수정
+- **붙여넣기 안 됨 버그**: 클립보드를 패널별 $state → window 전역으로 변경하여 패널 간 공유
+- **이름변경 ESC 불일치**: renameCancelled 플래그로 blur 이벤트에서 불필요한 커밋 방지
+- **원본 이름 동일 시 불필요한 API 호출 방지**: rename 시 원래 이름과 같으면 무시
+- **트리뷰 갱신 안 됨 버그**: 파일 작업 후 CustomEvent로 FolderTree 캐시 무효화
+- **리본 버튼 패닉(크래시)**: ConfirmDialog 동적 import → 정적 import 전환 + 리본 fileOp에 try-catch 안전가드 추가
+- **Shift+클릭 기존 동작 오류**: 앵커 없이 단순 추가만 하던 로직 → 범위 선택 알고리즘으로 교체
+- **이름변경 시 포커스 안 됨**: Svelte 액션(use:autoFocusSelect)으로 즉시 포커스 확보
 
 ### 변경 (Breaking)
 - **프론트엔드 전면 전환**: Vanilla JS → Vite + Svelte 5
@@ -27,6 +97,8 @@
 ### 기술 노트
 - Svelte 5에서 `$derived` + `bind:` 체인의 반응성 끊김 이슈 발견 → 읽기 전용 prop + `onNavigate` 콜백 패턴으로 해결
 - Tauri v2 ACL: 새 커맨드 추가 시 `permissions/allow-custom-commands.json`에 등록 필수
+- 마우스 사이드 버튼: `onmouseup` 이벤트의 `button === 3`(뒤로), `button === 4`(앞으로) 사용
+- 트리⇔패널 동기화: `window.dispatchEvent(new CustomEvent('mdi-tree-refresh'))` 패턴 채택
 
 ## [1.1.0] - 2026-02-13
 

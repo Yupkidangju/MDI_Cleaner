@@ -11,10 +11,17 @@
           "delete_files",
           "get_sub_directories",
           "list_directory",
+          "copy_files",
+          "move_files",
+          "rename_item",
+          "create_directory",
+          "delete_items",
           "prepare_scan",
           "cancel_scan",
           "get_zip_info",
-          "open_in_explorer"
+          "open_in_explorer",
+          "get_item_properties",
+          "cancel_file_op"
         ],
         "deny": []
       }

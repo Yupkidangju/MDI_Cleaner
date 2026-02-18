@@ -8,6 +8,7 @@
   import StatusBar from "./components/StatusBar.svelte";
   import ToastContainer from "./components/ToastContainer.svelte";
   import ContextMenu from "./components/ContextMenu.svelte";
+  import ConflictDialog from "./components/ConflictDialog.svelte";
   import { t } from "./lib/i18n.svelte.js";
 
   // [v2.0.0] 전역 앱 상태 — Svelte 5 Runes
@@ -94,6 +95,48 @@
 
   // 리본 리사이저용 트리 너비
   let treeWidth = $state(220);
+
+  // [v2.0.0-alpha.3] 패널 내 유사도 스캔 뷰 상태
+  // scanSide: null(비활성) | "left" | "right" — 어느 패널이 스캔 뷰인지
+  let scanSide = $state(null);
+  let scanPath = $state("");
+
+  // [v2.0.0-alpha.3] 스캔 시작
+  // 1순위: 컨텍스트 메뉴에서 targetPath가 명시된 경우
+  // 2순위: 활성 패널의 현재 경로
+  function startScan(targetPath, targetSide) {
+    if (targetPath) {
+      // 컨텍스트 메뉴에서 호출 — 명시적 경로 사용
+      scanPath = targetPath;
+      scanSide = targetSide || activePane;
+      return;
+    }
+
+    // Ribbon / 단축키에서 호출 — 활성 패널 경로 사용
+    const p = activePane === "left" ? activeTab.leftPath : activeTab.rightPath;
+    if (!p) {
+      window.__mdi_toast?.("먼저 폴더를 선택하세요", "warn", 2000);
+      return;
+    }
+    scanPath = p;
+    scanSide = activePane;
+  }
+
+  // 스캔 뷰 닫기 — 해당 패널을 파일 뷰로 복귀
+  function closeScan() {
+    scanSide = null;
+    scanPath = "";
+  }
+
+  // 반대쪽 패널 경로 (스캔 뷰에서 복사/이동 대상)
+  let oppositePath = $derived(
+    scanSide === "left" ? activeTab.rightPath : activeTab.leftPath,
+  );
+
+  // 전역 등록 — Ribbon에서 호출 가능
+  $effect(() => {
+    window.__mdi_startScan = startScan;
+  });
 </script>
 
 <div class="app-shell">
@@ -142,6 +185,10 @@
         onTabAdd={addTab}
         {onPaneActivate}
         {onNavigate}
+        {scanSide}
+        {scanPath}
+        {oppositePath}
+        onCloseScan={closeScan}
       />
     </div>
   </div>
@@ -152,6 +199,7 @@
   <!-- 글로벌 오버레이 컴포넌트 -->
   <ToastContainer />
   <ContextMenu />
+  <ConflictDialog />
 </div>
 
 <style>

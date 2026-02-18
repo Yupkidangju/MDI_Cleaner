@@ -1,7 +1,8 @@
 <!-- [v2.0.0] TabGroup.svelte — 탭 + 듀얼 패널 영역 -->
-<!-- [v2.0.0] bind: 대신 읽기 전용 prop + onNavigate 콜백 패턴 -->
+<!-- [v2.0.0-alpha.3] 스캔 중인 패널은 FilePane 대신 ScanView를 렌더링 -->
 <script>
   import FilePane from "./FilePane.svelte";
+  import ScanView from "./ScanView.svelte";
   import { t } from "../lib/i18n.svelte.js";
 
   let {
@@ -13,6 +14,11 @@
     onTabAdd,
     onPaneActivate,
     onNavigate,
+    // [v2.0.0-alpha.3] 스캔 뷰 상태 — App.svelte에서 전달
+    scanSide = null, // null | "left" | "right"
+    scanPath = "", // 스캔 대상 경로
+    oppositePath = "", // 반대쪽 패널 경로 (복사/이동 대상)
+    onCloseScan = () => {},
   } = $props();
 
   // 현재 활성 탭 데이터
@@ -66,12 +72,22 @@
         style="width: {splitRatio}%"
         onclick={() => onPaneActivate("left")}
       >
-        <FilePane
-          path={activeTab.leftPath}
-          side="left"
-          isActive={activePane === "left"}
-          onNavigate={(newPath) => onNavigate("left", newPath)}
-        />
+        {#if scanSide === "left"}
+          <!-- [v2.0.0-alpha.3] 스캔 뷰 — 패널 내 렌더링 -->
+          <ScanView
+            {scanPath}
+            {oppositePath}
+            side="left"
+            onClose={onCloseScan}
+          />
+        {:else}
+          <FilePane
+            path={activeTab.leftPath}
+            side="left"
+            isActive={activePane === "left"}
+            onNavigate={(newPath) => onNavigate("left", newPath)}
+          />
+        {/if}
       </div>
 
       <!-- 패널 리사이저 -->
@@ -105,12 +121,22 @@
         style="width: {100 - splitRatio}%"
         onclick={() => onPaneActivate("right")}
       >
-        <FilePane
-          path={activeTab.rightPath}
-          side="right"
-          isActive={activePane === "right"}
-          onNavigate={(newPath) => onNavigate("right", newPath)}
-        />
+        {#if scanSide === "right"}
+          <!-- [v2.0.0-alpha.3] 스캔 뷰 — 패널 내 렌더링 -->
+          <ScanView
+            {scanPath}
+            {oppositePath}
+            side="right"
+            onClose={onCloseScan}
+          />
+        {:else}
+          <FilePane
+            path={activeTab.rightPath}
+            side="right"
+            isActive={activePane === "right"}
+            onNavigate={(newPath) => onNavigate("right", newPath)}
+          />
+        {/if}
       </div>
     </div>
   {/if}
