@@ -1,0 +1,105 @@
+name: 품질 게이트
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: npm ci
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --audit-level=high
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
+      - shell: pwsh
+        run: ./scripts/test-r11-grant-stability.ps1 -Iterations 100 -Parallelism 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-grant-stability-evidence
+          path: artifacts/rust-grant-r11
+          if-no-files-found: error
+      - run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml --all-targets
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --release --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: npm run test:performance
+      - uses: rustsec/audit-check@v2
+        with:
+          working-directory: src-tauri
+
+  tauri-e2e:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: microsoft/setup-WinAppCli@cc8ea9a08b3ee3db43d5aa6bddda4a0e87d800f7
+      - run: npm ci
+      - run: npx tauri build --debug --no-bundle --ci -- --locked
+      - shell: pwsh
+        run: ./scripts/test-tauri-e2e.ps1
+      - shell: pwsh
+        run: ./scripts/test-r9-lifecycle-e2e.ps1
+      - shell: pwsh
+        run: ./scripts/test-r11-concurrent-e2e.ps1
+      - shell: pwsh
+        run: ./scripts/get-worktree-evidence-hash.ps1 -OutputPath artifacts/evidence/worktree.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tauri-e2e-evidence
+          path: |
+            artifacts/tauri-e2e
+            artifacts/tauri-e2e-r8
+            artifacts/tauri-e2e-r9
+            artifacts/tauri-e2e-r11
+            artifacts/evidence
+          if-no-files-found: error
+
+  package-smoke:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: microsoft/setup-WinAppCli@cc8ea9a08b3ee3db43d5aa6bddda4a0e87d800f7
+      - shell: pwsh
+        run: ./build.ps1 -Type all
+      - shell: pwsh
+        run: ./scripts/test-package-smoke.ps1 -PortablePath output/MDI_Cleaner_Portable.exe -InstallerPath output/MDI_Cleaner_x64-setup.exe
+      - shell: pwsh
+        run: |
+          $failed = $false
+          try { ./scripts/test-package-smoke.ps1 -PortablePath output/MDI_Cleaner_Portable.exe -InstallerPath output/MDI_Cleaner_x64-setup.exe -EvidenceDir artifacts/package-smoke-failure -InjectFailureAfterInstall } catch { $failed = $true }
+          $result = Get-Content artifacts/package-smoke-failure/result.json -Raw | ConvertFrom-Json
+          if (-not $failed -or -not $result.expectedFailureObserved -or -not $result.registryRemoved -or -not $result.installDirectoryRemoved) { throw "Package failure injection did not fail cleanly" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: package-smoke-evidence
+          path: |
+            output/*.exe
+            artifacts/package-smoke
+            artifacts/package-smoke-failure
+          if-no-files-found: error

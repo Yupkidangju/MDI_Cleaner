@@ -1,5 +1,11 @@
-// [v2.0.0] Tauri 브릿지 모듈 — invoke/listen 래퍼
-// Tauri v2 글로벌 API 또는 @tauri-apps/api 패키지를 통해 접근
+// [v2.1.0-alpha.7] Tauri 브릿지 모듈 — 전역 API 노출 없이 모듈 API만 사용한다.
+import { invoke } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
+import { localizeBackendError } from "./i18n.svelte.js";
+import { paneJobRegistry } from "./pane-job-registry.js";
+
+const TERMINAL_JOB_COMMANDS = new Set(["copy_files", "move_files", "compress_files", "extract_zip"]);
+const isCancellation = (value) => /CANCELLED|CANCELED|사용자에 의해 취소/i.test(String(value || ""));
 
 /**
  * Tauri invoke 래퍼 — 백엔드 Rust 커맨드 호출
@@ -8,16 +14,32 @@
  * @returns {Promise<any>}
  */
 export async function cmd(name, args) {
+    if (typeof window !== "undefined" && !window.__TAURI_INTERNALS__) {
+        // 일반 브라우저 검증에서는 운영체제 루트 조회만 읽기 전용 빈 상태로 강등한다.
+        if (name === "get_system_paths") return []
+        throw new Error(`TAURI_IPC_UNAVAILABLE: ${name}`)
+    }
     try {
-        const w = window.__TAURI__
-        if (w) {
-            const invoke = w.core?.invoke || w.invoke
-            if (invoke) return await invoke(name, args || {})
+        const result = await invoke(name, args || {})
+        if (TERMINAL_JOB_COMMANDS.has(name) && args?.jobId) {
+            const terminal = {
+                cancelled: Boolean(result?.cancelled) || (result?.errors || []).some(isCancellation),
+                errors: result?.errors || [],
+                partial: result?.partial || 0,
+                result,
+            }
+            if (terminal.cancelled) paneJobRegistry.finishCancelled(args.jobId, terminal)
+            else if (terminal.errors.length) paneJobRegistry.finishFailed(args.jobId, terminal)
+            else paneJobRegistry.finishSuccess(args.jobId, terminal)
         }
-        console.warn('[Tauri] API 사용 불가:', name)
-        return null
+        return result
     } catch (e) {
-        throw e
+        const error = localizeBackendError(e)
+        if (TERMINAL_JOB_COMMANDS.has(name) && args?.jobId) {
+            if (isCancellation(error)) paneJobRegistry.finishCancelled(args.jobId, { errors: [String(error)] })
+            else paneJobRegistry.finishFailed(args.jobId, { errors: [String(error)] })
+        }
+        throw error
     }
 }
 
@@ -28,14 +50,11 @@ export async function cmd(name, args) {
  * @returns {Promise<function>} 언리슨 함수
  */
 export async function listen(event, callback) {
+    if (typeof window !== "undefined" && !window.__TAURI_INTERNALS__) return () => { }
     try {
-        const w = window.__TAURI__
-        if (w) {
-            const listenFn = w.event?.listen || w.listen
-            if (listenFn) return await listenFn(event, callback)
-        }
+        return await tauriListen(event, callback)
     } catch (e) {
-        console.warn('[Tauri] listen 불가:', event)
+        console.warn('[Tauri] 이벤트 리스너 등록 실패:', event)
     }
     return () => { }
 }

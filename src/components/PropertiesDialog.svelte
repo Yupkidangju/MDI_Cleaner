@@ -3,6 +3,10 @@
 <!-- [v2.0.0] 대용량 폴더 스캔 시 실시간 프로그레스 표시 (Tauri 이벤트 수신) -->
 <script>
     import { cmd, listen } from "../lib/tauri.js";
+    import { getLang, t } from "../lib/i18n.svelte.js";
+    import { modalFocus } from "../lib/modal-focus.js";
+    import { createRequestGeneration } from "../lib/request-generation.js";
+    import { createAsyncListenerGroup } from "../lib/async-listener-group.js";
 
     let { visible = $bindable(false), itemPath = "" } = $props();
 
@@ -13,56 +17,85 @@
 
     // 진행 상황 (디렉토리 카운팅 중 실시간 갱신)
     let progress = $state({ fileCount: 0, dirCount: 0, size: 0 });
-    let unlisten = null; // 이벤트 리스너 해제 함수
+    const propertyRequests = createRequestGeneration();
+    let activeRequestId = "";
+    let activeListeners = null;
+    let requestSequence = 0;
 
     // visible이 true가 되면 속성 로드
     $effect(() => {
         if (visible && itemPath) {
-            loadProperties();
+            const requestPath = itemPath;
+            queueMicrotask(() => {
+                if (visible && itemPath === requestPath) void loadProperties(requestPath);
+            });
         } else {
             props = null;
             error = "";
             progress = { fileCount: 0, dirCount: 0, size: 0 };
         }
-        // 컴포넌트 제거 시 리스너 정리
         return () => {
-            if (unlisten) {
-                unlisten();
-                unlisten = null;
+            propertyRequests.invalidate();
+            activeListeners?.dispose();
+            activeListeners = null;
+            if (activeRequestId) {
+                cmd("cancel_properties", { requestId: activeRequestId }).catch(() => {});
             }
         };
     });
 
-    async function loadProperties() {
+    async function loadProperties(requestPath) {
+        if (activeRequestId) {
+            cmd("cancel_properties", { requestId: activeRequestId }).catch(() => {});
+        }
+        activeListeners?.dispose();
+        const listeners = createAsyncListenerGroup();
+        activeListeners = listeners;
+        const generation = propertyRequests.begin();
+        const requestId = `props-${Date.now()}-${++requestSequence}`;
+        activeRequestId = requestId;
         loading = true;
         error = "";
         progress = { fileCount: 0, dirCount: 0, size: 0 };
 
         // 진행 이벤트 리스너 등록 — 200ms 간격으로 카운터 업데이트
-        unlisten = await listen("props-progress", (event) => {
-            progress = event.payload;
-        });
+        await listeners.add(listen("props-progress", (event) => {
+            const payload = event.payload;
+            if (
+                payload?.requestId !== requestId
+                || payload?.path !== requestPath
+                || !propertyRequests.isCurrent(generation, requestPath, itemPath)
+            ) return;
+            progress = payload;
+        }));
 
         try {
-            props = await cmd("get_item_properties", { path: itemPath });
+            const result = await cmd("get_item_properties", {
+                requestId,
+                path: requestPath,
+            });
+            if (!propertyRequests.isCurrent(generation, requestPath, itemPath)) return;
+            props = result;
         } catch (e) {
+            if (!propertyRequests.isCurrent(generation, requestPath, itemPath)) return;
             error = String(e);
+        } finally {
+            listeners.dispose();
+            if (activeListeners === listeners) activeListeners = null;
+            if (activeRequestId === requestId) activeRequestId = "";
+            if (propertyRequests.isCurrent(generation, requestPath, itemPath)) loading = false;
         }
-
-        // 리스너 정리
-        if (unlisten) {
-            unlisten();
-            unlisten = null;
-        }
-        loading = false;
     }
 
     function close() {
+        propertyRequests.invalidate();
+        activeListeners?.dispose();
+        activeListeners = null;
+        if (activeRequestId) {
+            cmd("cancel_properties", { requestId: activeRequestId }).catch(() => {});
+            activeRequestId = "";
+        }
         visible = false;
-    }
-
-    function handleKeydown(e) {
-        if (e.key === "Escape" || e.key === "Enter") close();
     }
 
     // 크기 포맷팅
@@ -87,7 +120,7 @@
         if (!epochStr) return "-";
         const secs = parseInt(epochStr, 10);
         if (isNaN(secs)) return epochStr;
-        return new Date(secs * 1000).toLocaleString("ko-KR", {
+        return new Date(secs * 1000).toLocaleString(getLang(), {
             year: "numeric",
             month: "2-digit",
             day: "2-digit",
@@ -101,7 +134,7 @@
 
 {#if visible}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="prop-overlay" onkeydown={handleKeydown} onclick={close}>
+    <div class="prop-overlay" onclick={close}>
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
@@ -110,6 +143,7 @@
             aria-modal="true"
             aria-labelledby="prop-title"
             tabindex="-1"
+            use:modalFocus={{ onEscape: close, initialFocusSelector: ".close-btn" }}
             onclick={(e) => e.stopPropagation()}
         >
             <div class="prop-header">
@@ -117,7 +151,7 @@
                     {#if props?.isDir}📁{:else}📄{/if}
                 </span>
                 <h3 id="prop-title">
-                    {#if loading}속성 조회 중...{:else if props}{props.name}{:else}속성{/if}
+                    {#if loading}{t("propertyLoading")}{:else if props}{props.name}{:else}{t("properties")}{/if}
                 </h3>
                 <button class="close-btn" onclick={close}>✕</button>
             </div>
@@ -129,19 +163,19 @@
                             <div class="progress-bar-fill"></div>
                         </div>
                         <div class="progress-stats">
-                            <span>📂 폴더 조회 중...</span>
+                            <span>📂 {t("folderLoading")}</span>
                         </div>
                         {#if progress.fileCount > 0 || progress.dirCount > 0}
                             <div class="progress-counters">
                                 <span class="counter"
-                                    >📄 파일 <strong
+                                    >📄 {t("fileKind")} <strong
                                         >{fmtNum(progress.fileCount)}</strong
-                                    >개</span
+                                    > {t("items")}</span
                                 >
                                 <span class="counter"
-                                    >📁 폴더 <strong
+                                    >📁 {t("folder")} <strong
                                         >{fmtNum(progress.dirCount)}</strong
-                                    >개</span
+                                    > {t("items")}</span
                                 >
                                 <span class="counter"
                                     >💾 {fmtSize(progress.size)}</span
@@ -150,7 +184,7 @@
                         {:else}
                             <div class="progress-counters">
                                 <span class="counter dim"
-                                    >메타데이터 수집 준비 중...</span
+                                    >{t("metadataPreparing")}</span
                                 >
                             </div>
                         {/if}
@@ -161,63 +195,61 @@
                     <table class="prop-table">
                         <tbody>
                             <tr>
-                                <td class="label">이름</td>
+                                <td class="label">{t("nameLabel")}</td>
                                 <td class="value">{props.name}</td>
                             </tr>
                             <tr>
-                                <td class="label">종류</td>
+                                <td class="label">{t("fileType")}</td>
                                 <td class="value">
                                     {#if props.isDir}
-                                        폴더
+                                        {t("folder")}
                                     {:else if props.extension}
-                                        {props.extension.toUpperCase()} 파일
+                                        {props.extension.toUpperCase()} {t("fileKind")}
                                     {:else}
-                                        파일
+                                        {t("fileKind")}
                                     {/if}
                                 </td>
                             </tr>
                             <tr>
-                                <td class="label">경로</td>
+                                <td class="label">{t("pathLabel")}</td>
                                 <td class="value path">{props.path}</td>
                             </tr>
                             <tr class="sep"><td colspan="2"><hr /></td></tr>
                             <tr>
-                                <td class="label">크기</td>
+                                <td class="label">{t("sizeLabel")}</td>
                                 <td class="value">
                                     {fmtSize(props.size)}
                                     <span class="detail"
-                                        >({fmtNum(props.size)} 바이트)</span
+                                        >({t("bytesLabel", { n: fmtNum(props.size) })})</span
                                     >
                                 </td>
                             </tr>
                             {#if props.isDir}
                                 <tr>
-                                    <td class="label">내용</td>
+                                    <td class="label">{t("contentsLabel")}</td>
                                     <td class="value">
-                                        파일 {fmtNum(props.fileCount)}개, 폴더 {fmtNum(
-                                            props.dirCount,
-                                        )}개
+                                        {t("contentsSummary", { files: fmtNum(props.fileCount), folders: fmtNum(props.dirCount) })}
                                     </td>
                                 </tr>
                             {/if}
                             <tr class="sep"><td colspan="2"><hr /></td></tr>
                             <tr>
-                                <td class="label">만든 날짜</td>
+                                <td class="label">{t("createdDate")}</td>
                                 <td class="value">{fmtDate(props.created)}</td>
                             </tr>
                             <tr>
-                                <td class="label">수정 날짜</td>
+                                <td class="label">{t("modifiedDate")}</td>
                                 <td class="value">{fmtDate(props.modified)}</td>
                             </tr>
                             <tr>
-                                <td class="label">접근 날짜</td>
+                                <td class="label">{t("accessedDate")}</td>
                                 <td class="value">{fmtDate(props.accessed)}</td>
                             </tr>
                             <tr class="sep"><td colspan="2"><hr /></td></tr>
                             <tr>
-                                <td class="label">읽기 전용</td>
+                                <td class="label">{t("readonlyLabel")}</td>
                                 <td class="value"
-                                    >{props.readonly ? "예 🔒" : "아니오"}</td
+                                    >{props.readonly ? `${t("yes")} 🔒` : t("no")}</td
                                 >
                             </tr>
                         </tbody>
@@ -226,7 +258,7 @@
             </div>
 
             <div class="prop-footer">
-                <button class="btn-ok" onclick={close}>확인</button>
+                <button class="btn-ok" onclick={close}>{t("confirm")}</button>
             </div>
         </div>
     </div>

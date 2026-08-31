@@ -1,4 +1,6 @@
 <script>
+    import { t } from "../lib/i18n.svelte.js";
+    import { modalFocus } from "../lib/modal-focus.js";
     // [v2.0.0] 확인 다이얼로그 — 파괴적 작업 시 사용자 승인 필수
     // 삭제/이동/덮어쓰기 등 되돌릴 수 없는 작업에 대해 명시적 승인을 요청
     let {
@@ -6,8 +8,8 @@
         title = "",
         message = "",
         items = [],
-        confirmText = "확인",
-        cancelText = "취소",
+        confirmText = t("confirm"),
+        cancelText = t("cancel"),
         variant = "danger",
         onConfirm = () => {},
         onCancel = () => {},
@@ -23,22 +25,19 @@
         onCancel();
     }
 
-    // ESC 키로 닫기
-    function handleKeydown(e) {
-        if (e.key === "Escape") handleCancel();
-        if (e.key === "Enter") handleConfirm();
-    }
 </script>
 
 {#if visible}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="dialog-overlay" onkeydown={handleKeydown}>
+    <div class="dialog-overlay">
         <div
             class="dialog-box"
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="dialog-title"
             aria-describedby="dialog-msg"
+            tabindex="-1"
+            use:modalFocus={{ onEscape: handleCancel, initialFocusSelector: ".btn-cancel" }}
         >
             <div class="dialog-header {variant}">
                 <span class="dialog-icon">
@@ -58,7 +57,7 @@
                             </li>
                         {/each}
                         {#if items.length > 10}
-                            <li class="more">...외 {items.length - 10}건</li>
+                            <li class="more">{t("moreItems", { n: items.length - 10 })}</li>
                         {/if}
                     </ul>
                 {/if}

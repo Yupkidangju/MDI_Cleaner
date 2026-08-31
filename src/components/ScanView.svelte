@@ -1,19 +1,49 @@
 <!-- [v2.0.0-alpha.3] ScanView.svelte — 유사도 스캔 그룹핑 뷰 (패널 내 렌더링) -->
-<!-- v1.1.0 기능 이식: 그룹핑 뷰, 프로그레스, 자동선택, 필터/정렬, Undo -->
+<!-- v1.1.0 기능 이식: 그룹핑 뷰, 프로그레스, 자동선택, 필터/정렬 -->
 <!-- 핵심 차별점: 패널 안에 들어가며, 반대쪽 패널로 파일 복사/이동 가능 -->
 <script>
+    import { onDestroy } from "svelte";
     import { cmd, listen } from "../lib/tauri.js";
     import { t } from "../lib/i18n.svelte.js";
+    import { createFileOperationJobId } from "../lib/file-operation-job.js";
+    import { selectVerifiedDuplicates } from "../lib/exact-selection.js";
+    import {
+        commandRouter,
+        isEditableShortcutTarget,
+        isModalShortcutSuspended,
+    } from "../lib/command-router.js";
+    import { updateSelection } from "../lib/selection-model.js";
+    import { computeVirtualGalleryWindow } from "../lib/virtual-gallery.js";
+    import { nextVirtualIndex, scrollTopForVirtualIndex } from "../lib/virtual-keyboard.js";
+    import { paneJobRegistry } from "../lib/pane-job-registry.js";
+    import { partitionOperationPaths } from "../lib/file-operation-result.js";
+    import { createAsyncListenerGroup } from "../lib/async-listener-group.js";
     import { formatSize } from "../lib/utils.js";
     import ConfirmDialog from "./ConfirmDialog.svelte";
+    import FileOpProgress from "./FileOpProgress.svelte";
 
     // [v2.0.0-alpha.3] 부모(TabGroup)에서 전달하는 props
     let {
+        scanSession = null, // [Phase 3A] 탭별·패널별 스캔 세션
         scanPath = "", // 스캔 대상 경로
+        scanId = "", // 백엔드 이벤트 필터링용 세션 ID
+        tabId = "", // 소유 탭 ID
         oppositePath = "", // 반대쪽 패널 경로 (복사/이동 대상)
         side = "left", // 이 패널의 위치 ("left" | "right")
+        isActive = false,
+        onSessionChange = () => {}, // 세션 상태 패치 콜백
         onClose, // 스캔 뷰 닫기 콜백
     } = $props();
+
+    function toSet(value) {
+        if (value instanceof Set) return new Set(value);
+        return new Set(Array.isArray(value) ? value : []);
+    }
+
+    function toArray(value) {
+        if (value instanceof Set) return [...value];
+        return Array.isArray(value) ? value : [];
+    }
 
     // ═══════════════════════════════════════════════════════════════════
     // 상태 관리
@@ -21,12 +51,36 @@
     let files = $state([]); // 전체 파일 배열 (ScanResult.files)
     let selectedIds = $state(new Set()); // 선택된 파일 ID
     let collapsedGroups = $state(new Set()); // 접힌 그룹 ID
-    let deleteStack = $state([]); // Undo 스택
     let searchQuery = $state(""); // 검색어
     let sortMode = $state("score"); // 정렬: score | savings | count | name
     let filterExt = $state("all"); // 확장자 필터
     let filterSize = $state("all"); // 크기 필터
     let stats = $state({ scanned: 0, groups: 0 });
+    let fileOpVisible = $state(false);
+    let fileOpJobId = $state("");
+    let groupListEl = $state(null);
+    let groupScrollTop = $state(0);
+    let groupViewportHeight = $state(400);
+    let focusedScanFileIndex = $state(0);
+    const SCAN_ROW_HEIGHT = 32;
+    const SCAN_OVERSCAN_ROWS = 10;
+
+    function beginPaneJob(jobId) {
+        if (paneJobRegistry.start(`${tabId}:${side}`, jobId, "file")) return true;
+        window.__mdi_toast?.(t("paneJobAlreadyActive"), "warn", 3000);
+        return false;
+    }
+
+    $effect(() => {
+        const activeJobId = paneJobRegistry.active(`${tabId}:${side}`);
+        if (!activeJobId) return;
+        fileOpJobId = activeJobId;
+        fileOpVisible = true;
+    });
+
+    function finishPaneJob(jobId) {
+        paneJobRegistry.finishOwner(`${tabId}:${side}`, jobId);
+    }
 
     // 스캔 진행 상태
     let isScanning = $state(false);
@@ -38,6 +92,35 @@
     let scanSpeed = $state(0);
     let scanElapsed = $state(0);
     let scanStartTime = $state(0);
+    let scanAttempted = $state(false);
+    let sessionHydrated = false;
+
+    // Phase 3A: 탭 전환으로 재생성된 ScanView는 부모의 세션 스냅샷을 1회 복원합니다.
+    $effect(() => {
+        if (sessionHydrated) return;
+        sessionHydrated = true;
+        const session = scanSession;
+        if (!session) return;
+
+        files = session.files || [];
+        selectedIds = toSet(session.selectedIds);
+        collapsedGroups = toSet(session.collapsedGroups);
+        searchQuery = session.searchQuery || "";
+        sortMode = session.sortMode || "score";
+        filterExt = session.filterExt || "all";
+        filterSize = session.filterSize || "all";
+        stats = session.stats || { scanned: 0, groups: 0 };
+        isScanning = session.isScanning || false;
+        scanPercent = session.scanPercent || 0;
+        scanPhase = session.scanPhase || "";
+        scanInfo = session.scanInfo || "";
+        scanTotal = session.scanTotal || 0;
+        scanDone = session.scanDone || 0;
+        scanSpeed = session.scanSpeed || 0;
+        scanElapsed = session.scanElapsed || 0;
+        scanStartTime = session.scanStartTime || 0;
+        scanAttempted = session.scanAttempted || false;
+    });
 
     // 확인 다이얼로그 상태
     let confirmDialog = $state({
@@ -277,7 +360,36 @@
             }
         }
 
-        return items;
+        return items.map((item, displayIndex) => ({ ...item, displayIndex }));
+    });
+
+    let selectableItems = $derived(
+        displayItems.filter((item) => item.type === "file"),
+    );
+    let selectableIndexById = $derived.by(() => {
+        const index = new Map();
+        selectableItems.forEach((item, position) => index.set(item.file.id, position));
+        return index;
+    });
+    let scanVirtualWindow = $derived(computeVirtualGalleryWindow({
+        itemCount: displayItems.length,
+        columnCount: 1,
+        rowHeight: SCAN_ROW_HEIGHT,
+        viewportHeight: groupViewportHeight,
+        scrollTop: groupScrollTop,
+        overscanRows: SCAN_OVERSCAN_ROWS,
+    }));
+    let visibleDisplayItems = $derived(
+        displayItems.slice(scanVirtualWindow.startIndex, scanVirtualWindow.endIndex),
+    );
+
+    $effect(() => {
+        if (!groupListEl) return;
+        const resize = new ResizeObserver(([entry]) => {
+            groupViewportHeight = entry.contentRect.height;
+        });
+        resize.observe(groupListEl);
+        return () => resize.disconnect();
     });
 
     // 선택된 파일 용량 합산
@@ -293,9 +405,35 @@
     // ═══════════════════════════════════════════════════════════════════
     // 스캔 실행
     // ═══════════════════════════════════════════════════════════════════
-    let unlistenProgress = null;
-    let unlistenGrouping = null;
+    let scanListeners = null;
     let timerInterval = null;
+    let activeRunId = "";
+    let runSequence = 0;
+    let disposed = false;
+
+    function persistSession(patch = {}) {
+        onSessionChange({
+            files,
+            selectedIds: toArray(selectedIds),
+            collapsedGroups: toArray(collapsedGroups),
+            searchQuery,
+            sortMode,
+            filterExt,
+            filterSize,
+            stats,
+            isScanning,
+            scanPercent,
+            scanPhase,
+            scanInfo,
+            scanTotal,
+            scanDone,
+            scanSpeed,
+            scanElapsed,
+            scanStartTime,
+            scanAttempted,
+            ...patch,
+        });
+    }
 
     async function startScan() {
         if (!scanPath) {
@@ -303,6 +441,11 @@
             return;
         }
 
+        const runId = `${scanId || `${tabId}-${side}`}-run-${++runSequence}-${Date.now()}`;
+        activeRunId = runId;
+        scanListeners?.dispose();
+        const listeners = createAsyncListenerGroup();
+        scanListeners = listeners;
         isScanning = true;
         scanPhase = "scanning";
         scanPercent = 0;
@@ -321,9 +464,11 @@
 
         // 프로그레스 리스너 등록
         if (listen) {
-            unlistenProgress = await listen("scan-progress", (ev) => {
+            await Promise.all([
+              listeners.add(listen("scan-progress", (ev) => {
                 const d = ev.payload;
                 if (!d || d.percent === undefined) return;
+                if (disposed || activeRunId !== runId || d.scanId !== runId) return;
                 scanPhase = "scanning";
                 scanPercent = d.percent;
                 scanDone = d.processed || 0;
@@ -331,11 +476,11 @@
                 const elapsed = (Date.now() - scanStartTime) / 1000;
                 scanSpeed = elapsed > 0 ? Math.round(scanDone / elapsed) : 0;
                 if (d.percent >= 100) scanInfo = t("analyzing");
-            });
-
-            unlistenGrouping = await listen("scan-grouping", (ev) => {
+              })),
+              listeners.add(listen("scan-grouping", (ev) => {
                 const d = ev.payload;
                 if (!d || d.percent === undefined) return;
+                if (disposed || activeRunId !== runId || d.scanId !== runId) return;
                 scanPhase = "grouping";
                 scanPercent = d.percent;
                 scanDone = d.processed || 0;
@@ -349,25 +494,36 @@
                     done: "",
                 };
                 scanInfo = phaseMap[d.phase] || t("analyzing");
-            });
+              })),
+            ]);
         }
 
-        // prepare + scan 호출
-        await cmd("prepare_scan");
+        if (disposed || activeRunId !== runId) {
+            listeners.dispose();
+            return;
+        }
+
+        // prepare + scan 호출 — Phase 3A 세션 식별자를 백엔드에 전달
+        await cmd("prepare_scan", { scanId: runId });
         try {
-            const result = await cmd("scan_path", { path: scanPath });
+            const result = await cmd("scan_path", { path: scanPath, scanId: runId, tabId, side });
+            if (disposed || activeRunId !== runId || result?.scanId !== runId) return;
             if (result) {
                 files = result.files || [];
                 stats = result.stats || { scanned: 0, groups: 0 };
                 selectedIds = new Set();
-                deleteStack = [];
+                persistSession({ files, stats, selectedIds: [] });
                 window.__mdi_toast?.(
                     t("scanComplete", { n: stats.scanned, g: stats.groups }),
                     "success",
                     3000,
                 );
+                for (const warning of result.warnings || []) {
+                    window.__mdi_toast?.(warning, "warn", 5000);
+                }
             }
         } catch (err) {
+            if (disposed || activeRunId !== runId) return;
             const msg = String(err);
             if (msg.includes("cancelled")) {
                 window.__mdi_toast?.(t("scanCancelled"), "info", 2000);
@@ -376,24 +532,38 @@
             }
         }
 
-        finishScan();
+        finishScan(runId);
     }
 
-    function finishScan() {
+    function finishScan(runId = activeRunId) {
+        if (runId !== activeRunId) return;
         isScanning = false;
         scanPhase = "";
         clearInterval(timerInterval);
         timerInterval = null;
-        unlistenProgress?.();
-        unlistenGrouping?.();
-        unlistenProgress = null;
-        unlistenGrouping = null;
+        scanListeners?.dispose();
+        scanListeners = null;
+        activeRunId = "";
+        persistSession({ isScanning: false, scanPhase: "" });
     }
 
     async function cancelScan() {
-        await cmd("cancel_scan");
+        const runId = activeRunId;
+        if (runId) await cmd("cancel_scan", { scanId: runId });
+        finishScan(runId);
+        persistSession({ isScanning: false, scanPhase: "", scanInfo: "" });
         window.__mdi_toast?.(t("scanCancelled"), "info", 2000);
     }
+
+    onDestroy(() => {
+        disposed = true;
+        const runId = activeRunId;
+        if (runId) cmd("cancel_scan", { scanId: runId }).catch(() => {});
+        scanListeners?.dispose();
+        scanListeners = null;
+        clearInterval(timerInterval);
+        timerInterval = null;
+    });
 
     // ═══════════════════════════════════════════════════════════════════
     // 선택 관리
@@ -408,22 +578,84 @@
     }
 
     function handleFileClick(file, idx, e) {
-        const fid = file.id;
-        if (e.ctrlKey || e.metaKey) {
-            toggleSelect(fid);
-        } else if (e.shiftKey && lastClickIdx >= 0) {
-            const from = Math.min(lastClickIdx, idx);
-            const to = Math.max(lastClickIdx, idx);
-            const next = new Set(selectedIds);
-            for (let i = from; i <= to; i++) {
-                const item = displayItems[i];
-                if (item && item.type === "file") next.add(item.file.id);
-            }
-            selectedIds = next;
-        } else {
-            toggleSelect(fid);
+        e.currentTarget?.focus();
+        const ids = selectableItems.map((item) => item.file.id);
+        const fileIndex = selectableIndexById.get(file.id) ?? -1;
+        const state = updateSelection({
+            ids,
+            selected: selectedIds,
+            index: fileIndex,
+            anchor: lastClickIdx,
+            ctrlKey: e.ctrlKey || e.metaKey,
+            shiftKey: e.shiftKey,
+        });
+        selectedIds = state.selected;
+        lastClickIdx = state.anchor;
+    }
+
+    function handleScanFileKeydown(file, item, event) {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            cmd("open_item", { path: file.path }).catch((error) => {
+                window.__mdi_toast?.(
+                    t("operationFailed", { msg: error }),
+                    "error",
+                    4000,
+                );
+            });
+            return;
         }
-        lastClickIdx = idx;
+        if (event.key === " ") {
+            event.preventDefault();
+            handleFileClick(file, item.displayIndex, event);
+            return;
+        }
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const current = selectableIndexById.get(file.id) ?? -1;
+        const next = nextVirtualIndex({
+            currentIndex: current,
+            key: event.key,
+            itemCount: selectableItems.length,
+            columnCount: 1,
+        });
+        const nextItem = selectableItems[next];
+        if (!nextItem) return;
+        focusedScanFileIndex = next;
+        if (!event.ctrlKey || event.shiftKey) {
+            const state = updateSelection({
+                ids: selectableItems.map((entry) => entry.file.id),
+                selected: selectedIds,
+                index: next,
+                anchor: lastClickIdx,
+                shiftKey: event.shiftKey,
+            });
+            selectedIds = state.selected;
+            lastClickIdx = state.anchor;
+        }
+        const nextScroll = scrollTopForVirtualIndex({
+            index: nextItem.displayIndex,
+            rowHeight: SCAN_ROW_HEIGHT,
+            columnCount: 1,
+            viewportHeight: groupViewportHeight,
+            scrollTop: groupScrollTop,
+        });
+        if (nextScroll !== groupScrollTop) {
+            groupScrollTop = nextScroll;
+            groupListEl.scrollTop = nextScroll;
+        }
+        requestAnimationFrame(() => {
+            groupListEl
+                ?.querySelector(`[data-scan-file-index="${next}"]`)
+                ?.focus();
+        });
+    }
+
+    function handleGroupKeydown(groupId, event) {
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            handleGroupClick(groupId);
+        }
     }
 
     function handleGroupClick(gid) {
@@ -449,54 +681,10 @@
     // 자동 선택 (최신+최대 보존) — v1.1.0 이식
     // ═══════════════════════════════════════════════════════════════════
     function autoSelectDuplicates() {
-        const next = new Set();
-        const gmap = Object.create(null);
-        for (const f of files) {
-            if (!gmap[f.groupId]) gmap[f.groupId] = [f];
-            else gmap[f.groupId].push(f);
-        }
-
-        let count = 0;
-        for (const gid of Object.keys(gmap)) {
-            const grp = gmap[gid];
-            if (grp.length < 2) continue;
-
-            // 단일 패스: best 파일 (최신 날짜 → 최대 크기)
-            let bestIdx = 0,
-                bestTime = 0,
-                bestSize = grp[0].sizeBytes;
-            try {
-                bestTime = new Date(grp[0].date).getTime() || 0;
-            } catch (_) {
-                /* 무시 */
-            }
-            for (let i = 1; i < grp.length; i++) {
-                let t2 = 0;
-                try {
-                    t2 = new Date(grp[i].date).getTime() || 0;
-                } catch (_) {
-                    /* 무시 */
-                }
-                if (
-                    t2 > bestTime ||
-                    (t2 === bestTime && grp[i].sizeBytes > bestSize)
-                ) {
-                    bestIdx = i;
-                    bestTime = t2;
-                    bestSize = grp[i].sizeBytes;
-                }
-            }
-            for (let i = 0; i < grp.length; i++) {
-                if (i !== bestIdx) {
-                    next.add(grp[i].id);
-                    count++;
-                }
-            }
-        }
-
+        const next = selectVerifiedDuplicates(files);
         selectedIds = next;
         window.__mdi_toast?.(
-            t("autoSelectDone", { n: count }),
+            t("autoSelectDone", { n: next.size }),
             "success",
             3000,
         );
@@ -535,16 +723,31 @@
         }
 
         try {
-            await cmd("delete_files", { paths });
-            const idSet = new Set(ids);
-            files = files.filter((f) => !idSet.has(f.id));
+            const items = removed.map((file) => ({
+                path: file.path,
+                expected: {
+                    sizeBytes: file.sizeBytes,
+                    modifiedTicks: file.modifiedTicks,
+                    creationTicks: file.creationTicks,
+                    volumeId: file.volumeId,
+                    fileId: file.fileId,
+                    contentHash: file.contentHash,
+                },
+            }));
+            const result = await cmd("delete_verified_items", { items });
+            const completed = new Set(result.completedPaths || []);
+            files = files.filter((file) => !completed.has(file.path));
             selectedIds = new Set();
-            deleteStack = [...deleteStack, removed];
-            window.__mdi_toast?.(
-                t("deleteSuccess", { n: removed.length }),
-                "success",
-                3000,
-            );
+            for (const error of result.errors || []) {
+                window.__mdi_toast?.(error, "error", 5000);
+            }
+            if (result.success > 0) {
+                window.__mdi_toast?.(
+                    t("deleteSuccess", { n: result.success }),
+                    "success",
+                    3000,
+                );
+            }
         } catch (err) {
             const msg = String(err);
             if (
@@ -553,7 +756,7 @@
                 msg.includes("Access")
             ) {
                 window.__mdi_toast?.(
-                    "🔒 관리자 권한이 필요합니다",
+                    `🔒 ${t("adminRequired")}`,
                     "error",
                     5000,
                 );
@@ -563,21 +766,13 @@
         }
     }
 
-    function doUndo() {
-        if (!deleteStack.length) return;
-        const restored = deleteStack[deleteStack.length - 1];
-        deleteStack = deleteStack.slice(0, -1);
-        files = [...files, ...restored];
-        window.__mdi_toast?.(t("undone", { n: restored.length }), "info", 3000);
-    }
-
     // ═══════════════════════════════════════════════════════════════════
     // [v2.0.0-alpha.3] 반대쪽 패널로 복사/이동
     // ═══════════════════════════════════════════════════════════════════
     async function copyToOpposite() {
         if (!oppositePath) {
             window.__mdi_toast?.(
-                "반대쪽 패널에 폴더를 먼저 선택하세요",
+                t("oppositeFolderFirst"),
                 "warn",
                 2000,
             );
@@ -590,8 +785,14 @@
         }
         if (!paths.length) return;
 
+        const jobId = createFileOperationJobId("copy", `${tabId}-${side}-scan`);
+        if (!beginPaneJob(jobId)) return;
+        fileOpJobId = jobId;
+        fileOpVisible = true;
+        await new Promise((resolve) => setTimeout(resolve, 100));
         try {
-            await cmd("copy_files", {
+            const result = await cmd("copy_files", {
+                jobId,
                 sources: paths,
                 destDir: oppositePath,
                 onConflict: "ask",
@@ -602,59 +803,85 @@
                     detail: { path: oppositePath },
                 }),
             );
-            window.__mdi_toast?.(
-                `📋 ${paths.length}개 파일 복사 완료`,
-                "success",
-                3000,
-            );
+            if (result.success > 0) {
+                window.__mdi_toast?.(
+                    `📋 ${t("copyFilesComplete", { n: result.success })}`,
+                    "success",
+                    3000,
+                );
+            }
+            for (const error of result.errors || []) {
+                window.__mdi_toast?.(error, "error", 5000);
+            }
         } catch (err) {
-            window.__mdi_toast?.(`⚠️ 복사 실패: ${err}`, "error", 5000);
+            window.__mdi_toast?.(`⚠️ ${t("copyFailedShort", { msg: err })}`, "error", 5000);
+        } finally {
+            fileOpVisible = false;
+            if (fileOpJobId === jobId) fileOpJobId = "";
+            finishPaneJob(jobId);
         }
     }
 
     async function moveToOpposite() {
         if (!oppositePath) {
             window.__mdi_toast?.(
-                "반대쪽 패널에 폴더를 먼저 선택하세요",
+                t("oppositeFolderFirst"),
                 "warn",
                 2000,
             );
             return;
         }
         const paths = [];
-        const movedIds = [];
         for (const id of selectedIds) {
             const f = fileById.get(id);
             if (f) {
                 paths.push(f.path);
-                movedIds.push(id);
             }
         }
         if (!paths.length) return;
 
+        const jobId = createFileOperationJobId("move", `${tabId}-${side}-scan`);
+        if (!beginPaneJob(jobId)) return;
+        fileOpJobId = jobId;
+        fileOpVisible = true;
+        await new Promise((resolve) => setTimeout(resolve, 100));
         try {
-            await cmd("move_files", {
+            const result = await cmd("move_files", {
+                jobId,
                 sources: paths,
                 destDir: oppositePath,
                 onConflict: "ask",
             });
-            // 이동 완료 후 목록에서 제거
-            const idSet = new Set(movedIds);
-            files = files.filter((f) => !idSet.has(f.id));
-            selectedIds = new Set();
+            // 백엔드가 완료를 증명한 원본만 현재 결과에서 제거한다.
+            const { completed } = partitionOperationPaths(paths, result);
+            const completedSet = new Set(completed);
+            const completedIds = new Set(
+                files.filter((file) => completedSet.has(file.path)).map((file) => file.id),
+            );
+            files = files.filter((file) => !completedSet.has(file.path));
+            selectedIds = new Set([...selectedIds].filter((id) => !completedIds.has(id)));
             // 반대쪽 패널 자동 새로고침
             window.dispatchEvent(
                 new CustomEvent("mdi-pane-refresh", {
                     detail: { path: oppositePath },
                 }),
             );
-            window.__mdi_toast?.(
-                `📦 ${paths.length}개 파일 이동 완료`,
-                "success",
-                3000,
-            );
+            if (result.success > 0) {
+                window.__mdi_toast?.(
+                    `📦 ${t("moveFilesComplete", { n: result.success })}`,
+                    "success",
+                    3000,
+                );
+            }
+            for (const error of result.errors || []) {
+                window.__mdi_toast?.(error, "error", 5000);
+            }
         } catch (err) {
-            window.__mdi_toast?.(`⚠️ 이동 실패: ${err}`, "error", 5000);
+            window.__mdi_toast?.(`⚠️ ${t("moveFailedShort", { msg: err })}`, "error", 5000);
+        } finally {
+            fileOpVisible = false;
+            if (fileOpJobId === jobId) fileOpJobId = "";
+            finishPaneJob(jobId);
         }
     }
 
@@ -662,6 +889,9 @@
     // 키보드 단축키
     // ═══════════════════════════════════════════════════════════════════
     function handleKeydown(e) {
+        if (!isActive) return;
+        if (isEditableShortcutTarget(e.target) || isModalShortcutSuspended()) return;
+        const key = e.key.toLowerCase();
         if (e.key === "Escape") {
             if (selectedIds.size) {
                 clearSelection();
@@ -672,7 +902,7 @@
                 return;
             }
         }
-        if ((e.ctrlKey || e.metaKey) && e.key === "a") {
+        if ((e.ctrlKey || e.metaKey) && key === "a") {
             e.preventDefault();
             selectAll();
         }
@@ -680,11 +910,29 @@
             e.preventDefault();
             doDeleteRequest();
         }
-        if ((e.ctrlKey || e.metaKey) && e.key === "z") {
-            e.preventDefault();
-            doUndo();
-        }
     }
+
+    function copySelectionToClipboard(mode) {
+        const paths = [...selectedIds]
+            .map((id) => fileById.get(id)?.path)
+            .filter(Boolean);
+        if (!paths.length) return;
+        window.__mdi_clipboard = { paths, mode };
+    }
+
+    $effect(() => {
+        if (!isActive) return;
+        return commandRouter.register(
+            { tabId, side, view: "scan" },
+            {
+                copy: () => copySelectionToClipboard("copy"),
+                cut: () => copySelectionToClipboard("cut"),
+                delete: doDeleteRequest,
+                refresh: startScan,
+                getSelectedCount: () => selectedIds.size,
+            },
+        );
+    });
 
     // ═══════════════════════════════════════════════════════════════════
     // 시간 포맷 유틸
@@ -710,13 +958,11 @@
         return parts[parts.length - 1] || oppositePath;
     });
 
-    // [v2.0.0-alpha.3] 스캔 시도 여부 플래그 — 취소 후 자동 재시작 방지
-    let scanAttempted = $state(false);
-
     // 컴포넌트 마운트 시 자동 스캔 시작 (1회만)
     $effect(() => {
         if (scanPath && !scanAttempted && !isScanning) {
             scanAttempted = true;
+            persistSession({ scanAttempted: true });
             startScan();
         }
     });
@@ -725,6 +971,7 @@
     $effect(() => {
         return () => {
             clearInterval(timerInterval);
+            persistSession();
             unlistenProgress?.();
             unlistenGrouping?.();
         };
@@ -820,20 +1067,13 @@
                     <span class="badge">{selectedIds.size}</span>
                 {/if}
             </button>
-            <button
-                class="tool-btn"
-                onclick={doUndo}
-                disabled={deleteStack.length === 0}
-            >
-                ↩ {t("undo")}
-            </button>
             <span class="toolbar-sep">│</span>
             <!-- 반대쪽 패널로 복사/이동 -->
             <button
                 class="tool-btn copy-btn"
                 onclick={copyToOpposite}
                 disabled={selectedIds.size === 0 || !oppositePath}
-                title="선택 파일을 반대쪽 패널로 복사"
+                title={t("copyOpposite")}
             >
                 📋→{side === "left" ? "R" : "L"}
             </button>
@@ -841,7 +1081,7 @@
                 class="tool-btn move-btn"
                 onclick={moveToOpposite}
                 disabled={selectedIds.size === 0 || !oppositePath}
-                title="선택 파일을 반대쪽 패널로 이동"
+                title={t("moveOpposite")}
             >
                 📦→{side === "left" ? "R" : "L"}
             </button>
@@ -850,11 +1090,11 @@
         <div class="toolbar-right">
             <select class="tool-select" bind:value={filterExt}>
                 <option value="all">{t("filterAll")}</option>
-                <option value="image">🖼 Image</option>
-                <option value="video">🎬 Video</option>
-                <option value="audio">🎵 Audio</option>
-                <option value="document">📄 Document</option>
-                <option value="archive">📦 Archive</option>
+                <option value="image">🖼 {t("categoryImage")}</option>
+                <option value="video">🎬 {t("categoryVideo")}</option>
+                <option value="audio">🎵 {t("categoryAudio")}</option>
+                <option value="document">📄 {t("categoryDocument")}</option>
+                <option value="archive">📦 {t("categoryArchive")}</option>
             </select>
 
             <select class="tool-select" bind:value={filterSize}>
@@ -883,8 +1123,8 @@
                 <button
                     class="tool-btn close-btn"
                     onclick={onClose}
-                    title="스캔 뷰를 닫고 파일 뷰로 복귀합니다"
-                    >📂 파일뷰로 돌아가기</button
+                    title={t("closeScanView")}
+                    >📂 {t("returnFileView")}</button
                 >
             {/if}
         </div>
@@ -896,7 +1136,7 @@
             {#if savingsInfo.count > 0}
                 <span class="savings-text">
                     📊 {savingsInfo.count}
-                    {t("selected")} — {formatSize(savingsInfo.size)} 회복 가능
+                    {t("selected")} — {formatSize(savingsInfo.size)} {t("recoverable")}
                 </span>
             {/if}
             {#if oppositePath}
@@ -908,26 +1148,37 @@
     {/if}
 
     <!-- 그룹핑 파일 목록 -->
-    <div class="group-list">
+    <div
+        class="group-list"
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label={t("groups")}
+        aria-busy={isScanning}
+        bind:this={groupListEl}
+        onscroll={(event) => (groupScrollTop = event.currentTarget.scrollTop)}
+    >
         {#if displayItems.length === 0}
             <div class="empty-state">
                 {#if files.length > 0}
                     <div class="empty-icon">🔍</div>
-                    <div>검색 결과가 없습니다.</div>
+                    <div>{t("noSearchResults")}</div>
                 {:else if !isScanning}
                     <div class="empty-icon">📂</div>
-                    <div>스캔 결과가 없습니다.</div>
-                    <div class="empty-hint">스캔이 자동으로 시작됩니다...</div>
+                    <div>{t("noScanResults")}</div>
+                    <div class="empty-hint">{t("scanStartsAuto")}</div>
                 {/if}
             </div>
         {:else}
-            {#each displayItems as item, idx}
+            <div style:height={`${scanVirtualWindow.topSpacer}px`}></div>
+            {#each visibleDisplayItems as item}
                 {#if item.type === "group"}
-                    <!-- svelte-ignore a11y_click_events_have_key_events -->
-                    <!-- svelte-ignore a11y_no_static_element_interactions -->
                     <div
                         class="group-header"
                         class:collapsed={item.collapsed}
+                        role="button"
+                        tabindex="0"
+                        aria-expanded={!item.collapsed}
+                        onkeydown={(event) => handleGroupKeydown(item.groupId, event)}
                         onclick={() => handleGroupClick(item.groupId)}
                     >
                         <span class="grp-arrow"
@@ -949,12 +1200,20 @@
                         </span>
                     </div>
                 {:else}
-                    <!-- svelte-ignore a11y_click_events_have_key_events -->
-                    <!-- svelte-ignore a11y_no_static_element_interactions -->
                     <div
                         class="file-row"
                         class:selected={selectedIds.has(item.file.id)}
-                        onclick={(e) => handleFileClick(item.file, idx, e)}
+                        role="option"
+                        aria-selected={selectedIds.has(item.file.id)}
+                        aria-posinset={(selectableIndexById.get(item.file.id) ?? -1) + 1}
+                        aria-setsize={selectableItems.length}
+                        tabindex={selectableItems[focusedScanFileIndex]?.file.id === item.file.id ? 0 : -1}
+                        data-scan-file-index={selectableIndexById.get(item.file.id) ?? -1}
+                        onkeydown={(event) => handleScanFileKeydown(item.file, item, event)}
+                        onclick={(e) => {
+                            focusedScanFileIndex = selectableIndexById.get(item.file.id) ?? 0;
+                            handleFileClick(item.file, item.displayIndex, e);
+                        }}
                         title={item.file.path}
                     >
                         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -979,6 +1238,7 @@
                     </div>
                 {/if}
             {/each}
+            <div style:height={`${scanVirtualWindow.bottomSpacer}px`}></div>
         {/if}
     </div>
 
@@ -998,6 +1258,7 @@
             >
         {/if}
     </div>
+    <FileOpProgress bind:visible={fileOpVisible} {fileOpJobId} />
 </div>
 
 <!-- 확인 다이얼로그 -->
@@ -1016,6 +1277,7 @@
     .scan-view {
         display: flex;
         flex-direction: column;
+        position: relative;
         height: 100%;
         background: var(--bg-surface);
     }
@@ -1142,6 +1404,8 @@
         cursor: pointer;
         user-select: none;
         font-size: 12px;
+        height: 32px;
+        box-sizing: border-box;
     }
     .group-header:hover {
         background: var(--bg-hover);
@@ -1190,7 +1454,8 @@
     .file-row {
         display: flex;
         align-items: center;
-        height: 26px;
+        height: 32px;
+        box-sizing: border-box;
         padding: 0 8px 0 24px;
         border-bottom: 1px solid transparent;
         cursor: pointer;

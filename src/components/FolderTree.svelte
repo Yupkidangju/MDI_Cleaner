@@ -4,17 +4,164 @@
   import { t } from "../lib/i18n.svelte.js";
   import { onMount } from "svelte";
   import PropertiesDialog from "./PropertiesDialog.svelte";
+  import FileOpProgress from "./FileOpProgress.svelte";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
+  import { createFileOperationJobId } from "../lib/file-operation-job.js";
+  import { resolveDropOperation } from "../lib/drop-operation.js";
+  import { paneJobRegistry } from "../lib/pane-job-registry.js";
+  import { partitionOperationPaths } from "../lib/file-operation-result.js";
 
   let { onSelect, activePane } = $props();
+
+  const QUICK_ACCESS_KEY = "mdi_cleaner_phase4b_quick_access_v1";
+
+  // [v2.1.0-alpha.5] Phase 4B 빠른 실행: 사용자가 고정한 폴더 경로 목록
+  let quickAccess = $state([]);
+
+  function normalizeQuickAccess(items) {
+    const seen = new Set();
+    return (Array.isArray(items) ? items : [])
+      .filter((item) => item?.path && !seen.has(item.path) && seen.add(item.path))
+      .map((item) => ({
+        label: item.label || item.path.split(/[\\/]/).filter(Boolean).pop() || item.path,
+        path: item.path,
+      }));
+  }
+
+  function loadQuickAccess() {
+    try {
+      quickAccess = normalizeQuickAccess(JSON.parse(localStorage.getItem(QUICK_ACCESS_KEY) || "[]"));
+    } catch {
+      quickAccess = [];
+    }
+  }
+
+  function saveQuickAccess() {
+    localStorage.setItem(QUICK_ACCESS_KEY, JSON.stringify(quickAccess));
+  }
+
+  function addQuickAccess(item) {
+    const next = normalizeQuickAccess([item, ...quickAccess]);
+    quickAccess = next;
+    saveQuickAccess();
+  }
+
+  function removeQuickAccess(path) {
+    quickAccess = quickAccess.filter((item) => item.path !== path);
+    saveQuickAccess();
+    window.__mdi_toast?.(t("quickAccessRemoved"), "info", 2000);
+  }
+
+  async function selectQuickAccess(item) {
+    try {
+      const result = await cmd("validate_path", { path: item.path });
+      if (!result?.exists || !result?.isDir) {
+        window.__mdi_toast?.(t("quickAccessUnavailable", { path: item.path }), "warn", 3000);
+        return;
+      }
+      selectedPath = result.path || item.path;
+      onSelect(selectedPath);
+    } catch (err) {
+      window.__mdi_toast?.(t("quickAccessValidationFailed", { msg: err }), "error", 4000);
+    }
+  }
+
+  function handleQuickAccessContextMenu(e, item) {
+    e.preventDefault();
+    e.stopPropagation();
+    window.__mdi_ctxmenu?.(e, [
+      {
+        icon: "★",
+        label: t("removeQuickAccess"),
+        shortcut: "",
+        action: () => removeQuickAccess(item.path),
+      },
+      { separator: true },
+      {
+        icon: "📊",
+        label: t("properties"),
+        shortcut: "",
+        action: () => {
+          treePropsDlg = { visible: true, path: item.path };
+        },
+      },
+    ]);
+  }
 
   // 트리 데이터: 시스템 경로 + 하위 디렉토리
   let roots = $state([]);
   let expandedPaths = $state(new Set());
   let childrenMap = $state({}); // path → children[]
   let selectedPath = $state("");
+  let fileOpVisible = $state(false);
+  let fileOpJobId = $state("");
+  let treeDeleteDialog = $state({ visible: false, path: "" });
+
+  let visibleTreeNodes = $derived.by(() => {
+    const nodes = [];
+    const appendChildren = (parentPath, depth, root) => {
+      if (!expandedPaths.has(parentPath)) return;
+      for (const child of childrenMap[parentPath] || []) {
+        nodes.push({ ...child, depth, parentPath, root });
+        appendChildren(child.path, depth + 1, root);
+      }
+    };
+    for (const root of roots) {
+      nodes.push({ ...root, depth: 1, parentPath: "", root });
+      appendChildren(root.path, 2, root);
+    }
+    return nodes;
+  });
+
+  function treeAutomationId(node) {
+    if (node.depth !== 1) return undefined;
+    const label = String(node.label || "root").replace(/[^a-zA-Z0-9_-]+/g, "-").toLowerCase();
+    return `mdi-tree-root-${node.source || "root"}-${label}`;
+  }
 
   // 속성 다이얼로그 상태
   let treePropsDlg = $state({ visible: false, path: "" });
+
+  async function runTreeFileJob(jobId, operation) {
+    const owner = `tree:${activePane}`;
+    if (!paneJobRegistry.start(owner, jobId, "file")) {
+      window.__mdi_toast?.(t("paneJobAlreadyActive"), "warn", 3000);
+      throw new Error("PANE_JOB_ALREADY_ACTIVE");
+    }
+    fileOpJobId = jobId;
+    fileOpVisible = true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    try {
+      return await operation();
+    } finally {
+      fileOpVisible = false;
+      if (fileOpJobId === jobId) fileOpJobId = "";
+      paneJobRegistry.finishOwner(owner, jobId);
+    }
+  }
+
+  function requestTreeDelete(nodePath) {
+    treeDeleteDialog = { visible: true, path: nodePath };
+  }
+
+  async function deleteTreeNodeConfirmed(nodePath) {
+    try {
+      const result = await cmd("delete_items", { paths: [nodePath] });
+      for (const error of result.errors || []) {
+        window.__mdi_toast?.(error, "error", 5000);
+      }
+      if (result.success > 0) {
+        window.__mdi_toast?.(`🗑 ${t("deleteComplete")}`, "success", 2000);
+        window.__mdi_toast?.(t("restoreRecycleNotice"), "info", 3500);
+        const normalized = nodePath.replace(/\//g, "\\");
+        const parentPath = normalized.slice(0, normalized.lastIndexOf("\\"));
+        if (parentPath) refreshChildren(parentPath);
+        window.dispatchEvent(new CustomEvent("mdi-tree-refresh", { detail: { path: parentPath } }));
+      }
+    } catch (error) {
+      window.__mdi_toast?.(`⚠️ ${t("deleteFailedShort", { msg: error })}`, "error", 5000);
+    }
+  }
 
   // 시스템 경로 로드
   $effect(() => {
@@ -25,6 +172,43 @@
     const paths = await cmd("get_system_paths");
     if (paths) {
       roots = paths;
+    }
+  }
+
+  async function grantFolderAccess() {
+    try {
+      const granted = await cmd("grant_external_root");
+      if (!granted) return;
+      await loadRoots();
+      selectedPath = granted.path;
+      onSelect(granted.path);
+      window.__mdi_toast?.(t("folderAccessGranted", { name: granted.label }), "success", 3000);
+    } catch (error) {
+      window.__mdi_toast?.(t("operationFailed", { msg: error }), "error", 5000);
+    }
+  }
+
+  function pathIsInside(path, root) {
+    const candidate = path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+    const base = root.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+    return candidate === base || candidate.startsWith(`${base}\\`);
+  }
+
+  async function revokeFolderAccess(root) {
+    try {
+      await cmd("revoke_external_root", { path: root.path });
+      window.dispatchEvent(new CustomEvent("mdi-grant-revoked", { detail: { root: root.path } }));
+      expandedPaths.delete(root.path);
+      expandedPaths = new Set(expandedPaths);
+      delete childrenMap[root.path];
+      childrenMap = { ...childrenMap };
+      if (selectedPath && pathIsInside(selectedPath, root.path)) {
+        selectedPath = "";
+      }
+      await loadRoots();
+      window.__mdi_toast?.(t("folderAccessRevoked", { name: root.label }), "info", 3000);
+    } catch (error) {
+      window.__mdi_toast?.(t("operationFailed", { msg: error }), "error", 5000);
     }
   }
 
@@ -49,6 +233,14 @@
   // [v2.0.0] FilePane에서 파일 작업 후 발행하는 이벤트 수신
   // 변경된 폴더와 상위 폴더의 캐시를 갱신
   onMount(() => {
+    loadQuickAccess();
+
+    function onQuickAccessAdd(e) {
+      if (e.detail?.path) addQuickAccess(e.detail);
+    }
+
+    window.addEventListener("mdi-quick-access-add", onQuickAccessAdd);
+
     function onTreeRefresh(e) {
       const changedPath = e.detail?.path;
       if (!changedPath) return;
@@ -65,7 +257,10 @@
     }
 
     window.addEventListener("mdi-tree-refresh", onTreeRefresh);
-    return () => window.removeEventListener("mdi-tree-refresh", onTreeRefresh);
+    return () => {
+      window.removeEventListener("mdi-tree-refresh", onTreeRefresh);
+      window.removeEventListener("mdi-quick-access-add", onQuickAccessAdd);
+    };
   });
 
   // 노드 클릭 → 선택 + 활성 패널에 반영
@@ -92,9 +287,57 @@
     await toggleExpand(path);
   }
 
+  function focusAdjacentTreeItem(event, delta) {
+    const tree = event.currentTarget.closest('[role="tree"]');
+    const items = tree ? [...tree.querySelectorAll('[role="treeitem"]')] : [];
+    const index = items.indexOf(event.currentTarget);
+    items[Math.max(0, Math.min(items.length - 1, index + delta))]?.focus();
+  }
+
+  function focusVisibleTreeIndex(index) {
+    const items = [...document.querySelectorAll('.tree-list [data-tree-path]')];
+    items[Math.max(0, Math.min(items.length - 1, index))]?.focus();
+  }
+
+  function handleTreeKeydown(event, node) {
+    const path = node.path;
+    const index = visibleTreeNodes.findIndex((item) => item.path === path);
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      handleNodeClick(path);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (!expandedPaths.has(path)) toggleExpand(path);
+      else if (visibleTreeNodes[index + 1]?.parentPath === path) focusVisibleTreeIndex(index + 1);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (expandedPaths.has(path)) toggleExpand(path);
+      else if (node.parentPath) {
+        const parentIndex = visibleTreeNodes.findIndex((item) => item.path === node.parentPath);
+        focusVisibleTreeIndex(parentIndex);
+      }
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      focusVisibleTreeIndex(index + (event.key === "ArrowDown" ? 1 : -1));
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      focusVisibleTreeIndex(event.key === "Home" ? 0 : visibleTreeNodes.length - 1);
+    }
+  }
+
+  function handleQuickKeydown(event, item) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      selectQuickAccess(item);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      focusAdjacentTreeItem(event, event.key === "ArrowDown" ? 1 : -1);
+    }
+  }
+
   // ─── [v2.0.0] 트리 노드 우클릭 컨텍스트 메뉴 ──────────
   // Windows 탐색기와 유사하게 복사/붙여넣기/삭제/새 폴더 제공
-  function handleTreeContextMenu(e, nodePath) {
+  function handleTreeContextMenu(e, nodePath, root = null) {
     e.preventDefault();
     e.stopPropagation();
 
@@ -105,43 +348,54 @@
     const menuItems = [
       {
         icon: "📋",
-        label: "이 폴더 경로 복사",
+        label: t("copyFolderPath"),
         shortcut: "",
         action: () => {
           // 폴더 경로를 클립보드에 등록
           window.__mdi_clipboard = { paths: [nodePath], mode: "copy" };
-          window.__mdi_toast?.(`📋 폴더 경로 복사됨`, "info", 2000);
+          window.__mdi_toast?.(`📋 ${t("copiedFolderPath")}`, "info", 2000);
         },
       },
       {
         icon: "📋",
-        label: "여기에 붙여넣기",
+        label: t("pasteHere"),
         shortcut: "Ctrl+V",
         action: async () => {
           const cb = window.__mdi_clipboard;
           if (!cb || !cb.paths.length) {
-            window.__mdi_toast?.("클립보드가 비어 있습니다", "warn", 2000);
+            window.__mdi_toast?.(t("clipboardEmpty"), "warn", 2000);
             return;
           }
           try {
             let result;
+            const jobId = createFileOperationJobId(cb.mode === "cut" ? "move" : "copy", "tree-paste");
             if (cb.mode === "cut") {
-              result = await cmd("move_files", {
-                sources: cb.paths,
-                destDir: nodePath,
-                onConflict: "auto_rename",
-              });
-              window.__mdi_clipboard = { paths: [], mode: "" };
+              result = await runTreeFileJob(jobId, () =>
+                cmd("move_files", {
+                  jobId,
+                  sources: cb.paths,
+                  destDir: nodePath,
+                  onConflict: "auto_rename",
+                }),
+              );
+              const { remaining } = partitionOperationPaths(cb.paths, result);
+              window.__mdi_clipboard = {
+                paths: remaining,
+                mode: remaining.length ? "cut" : "",
+              };
             } else {
-              result = await cmd("copy_files", {
-                sources: cb.paths,
-                destDir: nodePath,
-                onConflict: "auto_rename",
-              });
+              result = await runTreeFileJob(jobId, () =>
+                cmd("copy_files", {
+                  jobId,
+                  sources: cb.paths,
+                  destDir: nodePath,
+                  onConflict: "auto_rename",
+                }),
+              );
             }
             if (result.success > 0) {
               window.__mdi_toast?.(
-                `✅ ${result.success}개 ${cb.mode === "cut" ? "이동" : "복사"} 완료`,
+                `✅ ${t("operationDone", { n: result.success, op: cb.mode === "cut" ? t("opMove") : t("opCopy") })}`,
                 "success",
                 3000,
               );
@@ -159,58 +413,47 @@
               }),
             );
           } catch (err) {
-            window.__mdi_toast?.(`⚠️ 붙여넣기 실패: ${err}`, "error", 5000);
+            window.__mdi_toast?.(`⚠️ ${t("pasteFailed", { msg: err })}`, "error", 5000);
           }
         },
       },
       { separator: true },
       {
         icon: "📁",
-        label: "새 폴더",
+        label: t("newFolder"),
         shortcut: "",
         action: async () => {
           try {
             await cmd("create_directory", {
               parentPath: nodePath,
-              name: "새 폴더",
+              name: t("newFolder"),
             });
-            window.__mdi_toast?.("📁 새 폴더 생성 완료", "success", 2000);
+            window.__mdi_toast?.(`📁 ${t("folderCreated")}`, "success", 2000);
             refreshChildren(nodePath);
           } catch (err) {
             window.__mdi_toast?.(`${err}`, "error", 4000);
           }
         },
       },
-      {
-        icon: "🗑",
-        label: "삭제",
-        shortcut: "",
-        action: async () => {
-          try {
-            await cmd("delete_items", { paths: [nodePath] });
-            window.__mdi_toast?.("🗑 삭제 완료 (휴지통)", "success", 2000);
-            // 부모 갱신
-            const sep = nodePath.includes("/") ? "/" : "\\";
-            const parts = nodePath.split(sep);
-            parts.pop();
-            const parentPath = parts.join(sep);
-            refreshChildren(parentPath);
-          } catch (err) {
-            window.__mdi_toast?.(`⚠️ 삭제 실패: ${err}`, "error", 5000);
-          }
-        },
-      },
+      ...(!root
+        ? [{
+            icon: "🗑",
+            label: t("delete"),
+            shortcut: "",
+            action: () => requestTreeDelete(nodePath),
+          }]
+        : []),
       { separator: true },
       {
         icon: "🔄",
-        label: "새로고침",
+        label: t("refresh"),
         shortcut: "",
         action: () => refreshChildren(nodePath),
       },
       { separator: true },
       {
         icon: "📊",
-        label: "유사도 스캔",
+        label: t("scanThis"),
         shortcut: "",
         action: () => {
           // [v2.0.0-alpha.3] 우클릭한 폴더 경로로 스캔 시작 (활성 패널에서 열림)
@@ -220,12 +463,23 @@
       { separator: true },
       {
         icon: "📊",
-        label: "속성",
+        label: t("properties"),
         shortcut: "",
         action: () => {
           treePropsDlg = { visible: true, path: nodePath };
         },
       },
+      ...(root?.source === "session"
+        ? [
+            { separator: true },
+            {
+              icon: "🔒",
+              label: t("revokeFolderAccess"),
+              shortcut: "",
+              action: () => revokeFolderAccess(root),
+            },
+          ]
+        : []),
     ];
 
     window.__mdi_ctxmenu?.(e, menuItems);
@@ -271,29 +525,48 @@
       treeDropTarget = "";
 
       try {
-        const isMove = !detail.ctrlKey;
+        const resolution = resolveDropOperation({
+          sourcePath: sourcePaths[0],
+          targetPath: nodePath,
+          ctrlKey: detail.ctrlKey,
+          shiftKey: detail.shiftKey,
+          altKey: detail.altKey,
+        });
+        if (resolution.operation === "unsupported") {
+          window.__mdi_toast?.(t("linkDropUnsupported"), "warn", 3000);
+          return;
+        }
+        const isMove = resolution.operation === "move";
+        const jobId = createFileOperationJobId(isMove ? "move" : "copy", "tree-drop");
+        let result;
         if (isMove) {
-          await cmd("move_files", {
-            sources: sourcePaths,
-            destDir: nodePath,
-            onConflict: "ask",
-          });
-          window.__mdi_toast?.(
-            `📦 ${sourcePaths.length}개 이동 완료 → ${nodePath.split("\\").pop()}`,
-            "success",
-            3000,
+          result = await runTreeFileJob(jobId, () =>
+            cmd("move_files", {
+              jobId,
+              sources: sourcePaths,
+              destDir: nodePath,
+              onConflict: "ask",
+            }),
           );
         } else {
-          await cmd("copy_files", {
-            sources: sourcePaths,
-            destDir: nodePath,
-            onConflict: "ask",
-          });
+          result = await runTreeFileJob(jobId, () =>
+            cmd("copy_files", {
+              jobId,
+              sources: sourcePaths,
+              destDir: nodePath,
+              onConflict: "ask",
+            }),
+          );
+        }
+        if (result.success > 0) {
           window.__mdi_toast?.(
-            `📋 ${sourcePaths.length}개 복사 완료 → ${nodePath.split("\\").pop()}`,
+            `${isMove ? "📦" : "📋"} ${t("operationDone", { n: result.success, op: t(isMove ? "opMove" : "opCopy") })} → ${nodePath.split("\\").pop()}`,
             "success",
             3000,
           );
+        }
+        for (const error of result.errors || []) {
+          window.__mdi_toast?.(error, "error", 5000);
         }
 
         // 양쪽 패널 새로고침
@@ -309,7 +582,7 @@
           }),
         );
       } catch (err) {
-        window.__mdi_toast?.(`⚠️ 드롭 실패: ${err}`, "error", 5000);
+        window.__mdi_toast?.(`⚠️ ${t("dropFailed", { msg: err })}`, "error", 5000);
       }
     }
 
@@ -321,83 +594,72 @@
 <div class="folder-tree">
   <div class="tree-header">
     <span class="tree-title">{t("file")}</span>
+    <button
+      type="button"
+      class="grant-root-btn"
+      onclick={grantFolderAccess}
+      title={t("addFolderAccess")}
+      aria-label={t("addFolderAccess")}
+    >＋</button>
     <span class="tree-indicator">
       {activePane === "left" ? "◀" : "▶"}
     </span>
   </div>
 
-  <div class="tree-list">
-    {#each roots as root}
-      <div class="tree-root">
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="tree-list" role="tree" aria-label={t("file")}>
+    {#if quickAccess.length}
+      <div class="tree-section-title">{t("quickAccess")}</div>
+      {#each quickAccess as item}
         <div
-          class="tree-node"
-          class:selected={selectedPath === root.path}
-          class:tree-drop-target={treeDropTarget === root.path}
-          onclick={() => handleNodeClick(root.path)}
-          oncontextmenu={(e) => handleTreeContextMenu(e, root.path)}
-          onmouseenter={() => onNodeMouseEnter(root.path)}
-          onmouseleave={() => onNodeMouseLeave(root.path)}
+          class="tree-node quick-access-node"
+          role="treeitem"
+          aria-selected={selectedPath === item.path}
+          tabindex={selectedPath === item.path ? 0 : -1}
+          onkeydown={(event) => handleQuickKeydown(event, item)}
+          class:selected={selectedPath === item.path}
+          onclick={() => selectQuickAccess(item)}
+          oncontextmenu={(e) => handleQuickAccessContextMenu(e, item)}
+          title={item.path}
         >
-          <span class="arrow" class:open={expandedPaths.has(root.path)}>▶</span
-          >
-          <span class="node-icon">💻</span>
-          <span class="node-label">{root.label}</span>
+          <span class="arrow placeholder"></span>
+          <span class="node-icon">★</span>
+          <span class="node-label">{item.label}</span>
         </div>
+      {/each}
+      <div class="tree-section-divider"></div>
+    {/if}
 
-        {#if expandedPaths.has(root.path) && childrenMap[root.path]}
-          {#each childrenMap[root.path] as child}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div
-              class="tree-node depth-1"
-              class:selected={selectedPath === child.path}
-              class:tree-drop-target={treeDropTarget === child.path}
-              onclick={(e) => {
-                e.stopPropagation();
-                handleNodeClick(child.path);
-              }}
-              oncontextmenu={(e) => handleTreeContextMenu(e, child.path)}
-              onmouseenter={() => onNodeMouseEnter(child.path)}
-              onmouseleave={() => onNodeMouseLeave(child.path)}
-            >
-              <span class="arrow" class:open={expandedPaths.has(child.path)}
-                >▶</span
-              >
-              <span class="node-icon">📁</span>
-              <span class="node-label">{child.label}</span>
-            </div>
-
-            {#if expandedPaths.has(child.path) && childrenMap[child.path]}
-              {#each childrenMap[child.path] as sub}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <!-- svelte-ignore a11y_no_static_element_interactions -->
-                <div
-                  class="tree-node depth-2"
-                  class:selected={selectedPath === sub.path}
-                  class:tree-drop-target={treeDropTarget === sub.path}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    handleNodeClick(sub.path);
-                  }}
-                  oncontextmenu={(e) => handleTreeContextMenu(e, sub.path)}
-                  onmouseenter={() => onNodeMouseEnter(sub.path)}
-                  onmouseleave={() => onNodeMouseLeave(sub.path)}
-                >
-                  <span class="arrow" class:open={expandedPaths.has(sub.path)}
-                    >▶</span
-                  >
-                  <span class="node-icon">📁</span>
-                  <span class="node-label">{sub.label}</span>
-                </div>
-              {/each}
-            {/if}
-          {/each}
-        {/if}
+    {#each visibleTreeNodes as node, index}
+      <div
+        id={treeAutomationId(node)}
+        class="tree-node"
+        role="treeitem"
+        aria-level={node.depth}
+        aria-posinset={index + 1}
+        aria-setsize={visibleTreeNodes.length}
+        aria-selected={selectedPath === node.path}
+        aria-expanded={expandedPaths.has(node.path)}
+        tabindex={selectedPath === node.path || (!selectedPath && index === 0) ? 0 : -1}
+        data-tree-path={node.path}
+        style="--tree-depth: {node.depth - 1}"
+        onkeydown={(event) => handleTreeKeydown(event, node)}
+        class:selected={selectedPath === node.path}
+        class:tree-drop-target={treeDropTarget === node.path}
+        onclick={(event) => {
+          event.currentTarget.focus();
+          handleNodeClick(node.path);
+        }}
+        oncontextmenu={(event) => handleTreeContextMenu(event, node.path, node.depth === 1 ? node.root : null)}
+        onmouseenter={() => onNodeMouseEnter(node.path)}
+        onmouseleave={() => onNodeMouseLeave(node.path)}
+      >
+        <span class="arrow" class:open={expandedPaths.has(node.path)}>▶</span>
+        <span class="node-icon">{node.depth === 1 ? "💻" : "📁"}</span>
+        <span class="node-label">{node.label}</span>
       </div>
     {/each}
   </div>
+  <FileOpProgress bind:visible={fileOpVisible} {fileOpJobId} />
 </div>
 
 <!-- 트리에서 열린 속성 다이얼로그 -->
@@ -406,8 +668,19 @@
   itemPath={treePropsDlg.path}
 />
 
+<ConfirmDialog
+  bind:visible={treeDeleteDialog.visible}
+  title={t("deleteItemsTitle", { n: 1 })}
+  message={t("recycleConfirm")}
+  items={treeDeleteDialog.path ? [treeDeleteDialog.path] : []}
+  confirmText={`🗑 ${t("deleteN", { n: 1 })}`}
+  onConfirm={() => deleteTreeNodeConfirmed(treeDeleteDialog.path)}
+  onCancel={() => (treeDeleteDialog = { visible: false, path: "" })}
+/>
+
 <style>
   .folder-tree {
+    position: relative;
     height: 100%;
     display: flex;
     flex-direction: column;
@@ -425,6 +698,21 @@
     color: var(--accent);
     font-size: 10px;
   }
+  .grant-root-btn {
+    margin-left: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: 3px;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    cursor: pointer;
+    line-height: 1;
+    padding: 2px 6px;
+  }
+  .grant-root-btn:hover,
+  .grant-root-btn:focus-visible {
+    border-color: var(--accent);
+    outline: 1px solid var(--accent);
+  }
   .tree-list {
     flex: 1;
     overflow-y: auto;
@@ -434,7 +722,7 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 3px 8px;
+    padding: 3px 8px 3px calc(8px + var(--tree-depth, 0) * 16px);
     cursor: pointer;
     font-size: var(--font-size);
     color: var(--text-primary);
@@ -449,11 +737,21 @@
     background: var(--bg-selected);
     color: var(--text-bright);
   }
-  .tree-node.depth-1 {
-    padding-left: 24px;
+  .tree-section-title {
+    padding: 6px 10px 3px;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
   }
-  .tree-node.depth-2 {
-    padding-left: 44px;
+  .tree-section-divider {
+    height: 1px;
+    margin: 4px 8px;
+    background: var(--border-subtle);
+  }
+  .quick-access-node .node-icon {
+    color: var(--accent);
   }
   .arrow {
     font-size: 8px;

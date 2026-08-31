@@ -19,21 +19,6 @@ interface MdiClipboardState {
     paths: string[];
 }
 
-// 파일 작업 인터페이스
-interface MdiFileOps {
-    copy: () => void;
-    cut: () => void;
-    paste: () => void;
-    delete: () => void;
-    rename: () => void;
-    newFolder: () => void;
-    selectAll: () => void;
-    refresh: () => void;
-    properties: () => void;
-    getClipboard?: () => MdiClipboardState;
-    [key: string]: any;
-}
-
 declare global {
     interface Window {
         /** 토스트 알림 표시 */
@@ -45,11 +30,8 @@ declare global {
         /** 클립보드 상태 관리 */
         __mdi_clipboard?: MdiClipboardState;
 
-        /** 파일 작업 인터페이스 (리본 메뉴에서 호출) */
-        __mdi_fileOps?: MdiFileOps;
-
         /** 유사도 스캔 시작 */
-        __mdi_startScan?: (targetPath?: string, targetSide?: string) => void;
+        __mdi_startScan?: (targetPath?: string, targetSide?: "left" | "right", targetTabId?: string) => void;
 
         /** 드래그 중인 파일 데이터 (JSON 문자열) */
         __mdi_dragData?: string | null;

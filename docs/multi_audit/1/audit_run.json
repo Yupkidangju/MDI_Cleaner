@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "turn": 1,
+  "project_root": "C:\\LocalDev\\rust\\MDI_Cleaner",
+  "directory": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1",
+  "source_reports": [
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_01_explorer_parity.md",
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_02_interaction_shortcuts.md",
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_03_engineering_reliability.md",
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_04_security_safety.md",
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_05_performance_concurrency.md"
+  ],
+  "final_report": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\final_audit_report_1.md",
+  "created_at_utc": "2026-08-30T14:36:00.080750+00:00"
+}

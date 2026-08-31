@@ -2,6 +2,17 @@ use crate::engine::model::FileEntry;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+const MAX_TOKEN_FREQUENCY: usize = 512;
+const MAX_CANDIDATE_PAIRS: usize = 1_000_000;
+
+pub struct GroupingOutcome {
+    pub groups: usize,
+    pub complete: bool,
+    pub warnings: Vec<String>,
+    pub candidate_pairs: usize,
+}
 
 // ============================================================
 // [v1.0.0] 고성능 유사도 분석 엔진 — 전면 재작성
@@ -20,7 +31,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // ============================================================
 
 /// 파일 이름 정규화: 확장자 제거 → 소문자 → 특수문자를 공백으로
-
 fn normalize_name(name: &str) -> String {
     let base = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name);
     let cleaned: String = base
@@ -80,11 +90,7 @@ fn levenshtein_bounded(a: &str, b: &str, max_distance: usize) -> usize {
     let b_len = b.len();
 
     // 길이 차이만으로 임계값 초과하면 즉시 반환
-    let len_diff = if a_len > b_len {
-        a_len - b_len
-    } else {
-        b_len - a_len
-    };
+    let len_diff = a_len.abs_diff(b_len);
     if len_diff > max_distance {
         return max_distance + 1;
     }
@@ -99,8 +105,8 @@ fn levenshtein_bounded(a: &str, b: &str, max_distance: usize) -> usize {
     let mut prev = vec![0usize; s_len + 1];
     let mut curr = vec![0usize; s_len + 1];
 
-    for i in 0..=s_len {
-        prev[i] = i;
+    for (i, value) in prev.iter_mut().enumerate().take(s_len + 1) {
+        *value = i;
     }
 
     for j in 1..=l_len {
@@ -127,14 +133,30 @@ fn levenshtein_bounded(a: &str, b: &str, max_distance: usize) -> usize {
     prev[s_len]
 }
 
-/// [v1.0.0] 고성능 3단계 그룹핑 (프로그레스 콜백 포함)
-pub fn assign_groups_with_progress<F>(files: &mut [FileEntry], on_progress: F) -> usize
+// [v2.1.0-alpha.7] 미사용 비취소 그룹핑 API를 삭제했다.
+// 삭제 사유: 취소를 지원하는 assign_groups_with_progress_cancelable로 통합됐다.
+
+/// [Phase 3A] scanId 세션 취소를 Stage 2 그룹핑 내부에서도 즉시 반영하는 버전입니다.
+pub fn assign_groups_with_progress_cancelable<F, C>(
+    files: &mut [FileEntry],
+    on_progress: F,
+    should_cancel: C,
+) -> Result<GroupingOutcome, String>
 where
     F: Fn(usize, usize, &str) + Send + Sync,
+    C: Fn() -> bool + Send + Sync,
 {
     let n = files.len();
     if n == 0 {
-        return 0;
+        return Ok(GroupingOutcome {
+            groups: 0,
+            complete: true,
+            warnings: Vec::new(),
+            candidate_pairs: 0,
+        });
+    }
+    if should_cancel() {
+        return Err("Scan cancelled".to_string());
     }
 
     // === Phase 1: 해시 기반 완전 일치 그룹핑 (O(n)) ===
@@ -143,10 +165,15 @@ where
     let mut parent: Vec<usize> = (0..n).collect();
     let mut scores = vec![0.0f32; n];
 
-    // 같은 hash를 가진 파일들은 즉시 그룹핑 (완전 동일 파일)
-    let mut hash_groups: HashMap<&str, Vec<usize>> = HashMap::new();
+    // 전체 content hash와 크기가 같은 현재 검증 항목만 exact 그룹으로 묶는다.
+    let mut hash_groups: HashMap<(u64, &str), Vec<usize>> = HashMap::new();
     for (i, file) in files.iter().enumerate() {
-        hash_groups.entry(&file.hash).or_default().push(i);
+        if file.exact_verified && !file.hash.is_empty() {
+            hash_groups
+                .entry((file.size_bytes, file.hash.as_str()))
+                .or_default()
+                .push(i);
+        }
     }
 
     for group in hash_groups.values() {
@@ -161,6 +188,9 @@ where
     }
 
     on_progress(n / 4, n, "hash");
+    if should_cancel() {
+        return Err("Scan cancelled".to_string());
+    }
 
     // === Phase 2: 사전 데이터 준비 + 인버티드 인덱스 ===
     on_progress(n / 4, n, "index");
@@ -182,6 +212,9 @@ where
     }
 
     on_progress(n / 3, n, "index");
+    if should_cancel() {
+        return Err("Scan cancelled".to_string());
+    }
 
     // === Phase 3: rayon 병렬 유사도 비교 ===
     on_progress(n / 3, n, "compare");
@@ -189,10 +222,27 @@ where
     // [v1.0.0] 후보 쌍 수집 (중복 제거, index < other 보장)
     let mut candidate_pairs: Vec<(usize, usize)> = Vec::new();
     let mut seen_pairs: HashSet<(usize, usize)> = HashSet::new();
+    let mut complete = true;
+    let mut warnings = Vec::new();
+    let mut skipped_tokens = HashSet::new();
 
-    for i in 0..n {
+    'candidates: for i in 0..n {
+        if should_cancel() {
+            return Err("Scan cancelled".to_string());
+        }
         for token in &tokens_list[i] {
             if let Some(list) = token_index.get(token.as_str()) {
+                if list.len() > MAX_TOKEN_FREQUENCY {
+                    complete = false;
+                    if skipped_tokens.insert(token.as_str()) {
+                        warnings.push(format!(
+                            "TOKEN_FREQUENCY_LIMIT: token={}, files={}",
+                            token,
+                            list.len()
+                        ));
+                    }
+                    continue;
+                }
                 for &other in list {
                     if other <= i {
                         continue;
@@ -217,6 +267,11 @@ where
 
                     seen_pairs.insert(pair);
                     candidate_pairs.push(pair);
+                    if candidate_pairs.len() >= MAX_CANDIDATE_PAIRS {
+                        complete = false;
+                        warnings.push(format!("CANDIDATE_PAIR_LIMIT: {}", MAX_CANDIDATE_PAIRS));
+                        break 'candidates;
+                    }
                 }
             }
         }
@@ -224,16 +279,27 @@ where
 
     let total_pairs = candidate_pairs.len();
     let processed_pairs = AtomicUsize::new(0);
+    let last_progress_emit = Mutex::new(std::time::Instant::now());
 
     // [v1.0.0] rayon 병렬 비교 → 결과 수집
     let results: Vec<(usize, usize, f32)> = candidate_pairs
         .par_iter()
         .filter_map(|&(i, j)| {
-            // 프로그레스 업데이트 (1000쌍마다)
+            if should_cancel() {
+                return None;
+            }
+            // 진행 이벤트는 latest-only 150ms budget을 적용한다.
             let done = processed_pairs.fetch_add(1, Ordering::Relaxed) + 1;
-            if done % 1000 == 0 || done == total_pairs {
-                let overall = (n / 3) + (done * 2 * n / (3 * total_pairs.max(1)));
-                on_progress(overall.min(n), n, "compare");
+            if done.is_multiple_of(1024) || done == total_pairs {
+                if let Ok(mut last_emit) = last_progress_emit.lock() {
+                    if done == total_pairs
+                        || last_emit.elapsed() >= std::time::Duration::from_millis(150)
+                    {
+                        let overall = (n / 3) + (done * 2 * n / (3 * total_pairs.max(1)));
+                        on_progress(overall.min(n), n, "compare");
+                        *last_emit = std::time::Instant::now();
+                    }
+                }
             }
 
             // Jaccard 유사도 계산
@@ -267,15 +333,11 @@ where
             // [v1.0.0] 통합 유사도 점수 계산
             let mut final_score: f32 = 0.0;
 
-            // Case 1: 해시 완전 일치 (내용이 동일한 파일)
-            if hash_match && files[i].size_bytes == files[j].size_bytes {
-                final_score = 1.0;
-            }
-            // Case 2: 해시 일치 + 유사한 이름
-            else if hash_match && jac >= 0.3 {
+            // edge hash는 exact가 아니라 heuristic 신호로만 사용한다.
+            if hash_match && jac >= 0.3 {
                 final_score = 0.95;
             }
-            // Case 3: 높은 Jaccard 유사도
+            // 높은 Jaccard 유사도
             else if jac >= 0.85 {
                 final_score = jac;
             }
@@ -297,8 +359,15 @@ where
         })
         .collect();
 
+    if should_cancel() {
+        return Err("Scan cancelled".to_string());
+    }
+
     // === Union-Find 병합 ===
     on_progress(n * 9 / 10, n, "merge");
+    if should_cancel() {
+        return Err("Scan cancelled".to_string());
+    }
 
     for (i, j, score) in results {
         union(&mut parent, i, j);
@@ -308,6 +377,9 @@ where
 
     // === 최종 그룹 ID 할당 ===
     on_progress(n * 95 / 100, n, "finalize");
+    if should_cancel() {
+        return Err("Scan cancelled".to_string());
+    }
 
     let mut group_ids: HashMap<usize, String> = HashMap::new();
     let mut group_sizes: HashMap<String, usize> = HashMap::new();
@@ -326,13 +398,16 @@ where
 
     on_progress(n, n, "done");
 
-    group_sizes.values().filter(|&&size| size > 1).count()
+    Ok(GroupingOutcome {
+        groups: group_sizes.values().filter(|&&size| size > 1).count(),
+        complete,
+        warnings,
+        candidate_pairs: total_pairs,
+    })
 }
 
-/// [v1.0.0] 기존 호환: 프로그레스 없는 버전
-pub fn assign_groups(files: &mut [FileEntry]) -> usize {
-    assign_groups_with_progress(files, |_, _, _| {})
-}
+// [v2.1.0-alpha.7] 미사용 프로그레스 없는 그룹핑 API를 삭제했다.
+// 삭제 사유: 호출자가 없는 호환 래퍼로 경고와 유지보수 비용만 남겼다.
 
 // === Union-Find 유틸리티 ===
 fn find(mut index: usize, parent: &mut [usize]) -> usize {
@@ -354,5 +429,66 @@ fn union(parent: &mut [usize], a: usize, b: usize) {
     let root_b = find(b, parent);
     if root_a != root_b {
         parent[root_b] = root_a;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::assign_groups_with_progress_cancelable;
+    use crate::engine::model::FileEntry;
+    use std::time::Instant;
+
+    fn fixture(index: usize) -> FileEntry {
+        FileEntry {
+            id: format!("id-{index}"),
+            name: format!("common token {index}.txt"),
+            path: format!("C:/fixture/{index}.txt"),
+            size_bytes: 10,
+            date: String::new(),
+            hash: format!("full-{index}"),
+            candidate_hash: "edge".to_string(),
+            head_hash: "head".to_string(),
+            tail_hash: "tail".to_string(),
+            modified_ticks: index.to_string(),
+            creation_ticks: index.to_string(),
+            volume_id: "volume".to_string(),
+            file_id: format!("file-{index}"),
+            exact_verified: true,
+            score: 0.0,
+            group_id: "g0".to_string(),
+        }
+    }
+
+    #[test]
+    fn 고빈도_token은_candidate_pair를_무제한_생성하지_않고_incomplete를_표시한다() {
+        let mut files: Vec<_> = (0..513).map(fixture).collect();
+        let outcome = assign_groups_with_progress_cancelable(&mut files, |_, _, _| {}, || false)
+            .expect("bounded grouping 실패");
+        assert!(!outcome.complete);
+        assert!(outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("TOKEN_FREQUENCY_LIMIT")));
+        assert!(outcome.candidate_pairs <= 1_000_000);
+    }
+
+    #[test]
+    fn 공통_token_100k는_candidate_budget_안에서_종료한다() {
+        let mut files: Vec<_> = (0..100_000).map(fixture).collect();
+        let started = Instant::now();
+        let outcome = assign_groups_with_progress_cancelable(&mut files, |_, _, _| {}, || false)
+            .expect("100k bounded grouping 실패");
+        let elapsed = started.elapsed();
+
+        assert!(!outcome.complete);
+        assert!(outcome.candidate_pairs <= 1_000_000);
+        assert!(outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("TOKEN_FREQUENCY_LIMIT")));
+        eprintln!(
+            "100k adversarial grouping: {:?}, candidate_pairs={}",
+            elapsed, outcome.candidate_pairs
+        );
     }
 }

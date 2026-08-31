@@ -1,14 +1,14 @@
 # D3D Protocol Ignore Rules
-*.md
-!README.md
-!CHANGELOG.md
-!BUILD_GUIDE.md
+# 전역 규칙: 모든 소스 코드와 모든 Markdown 문서(*.md)는 Git에 포함한다.
+# 따라서 문서 파일을 제외하는 패턴은 두지 않는다.
 
 # Build artifacts
 /target
 /src-tauri/target
 /output
 /dist
+/artifacts
+/tests/.runtime
 node_modules
 .DS_Store
 *.log

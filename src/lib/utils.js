@@ -19,9 +19,13 @@ export function formatSize(bytes) {
  * @returns {string}
  */
 export function escHtml(s) {
-    const d = document.createElement('div')
-    d.textContent = s
-    return d.innerHTML
+    if (!s) return ''
+    return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
 }
 
 /**

@@ -7,8 +7,11 @@
       "commands": {
         "allow": [
           "get_system_paths",
+          "grant_external_root",
+          "revoke_external_root",
           "scan_path",
-          "delete_files",
+          "delete_verified_items",
+          "open_item",
           "get_sub_directories",
           "list_directory",
           "copy_files",
@@ -18,10 +21,18 @@
           "delete_items",
           "prepare_scan",
           "cancel_scan",
-          "get_zip_info",
-          "open_in_explorer",
           "get_item_properties",
-          "cancel_file_op"
+          "cancel_properties",
+          "cancel_file_op",
+          "validate_path",
+          "search_files",
+          "cancel_search",
+          "read_text_file",
+          "get_thumbnail",
+          "compress_files",
+          "extract_zip",
+          "cancel_archive_job",
+          "open_in_explorer"
         ],
         "deny": []
       }

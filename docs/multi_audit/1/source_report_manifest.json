@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "run_directory": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1",
+  "reports": [
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_01_explorer_parity.md",
+      "sha256": "7b87f6e592ab7e48df140617f1a445ff7793bfe94e697b0ddf5cfbbd3ea25261",
+      "size": 50465,
+      "sealed_at_utc": "2026-08-30T14:54:46.371055+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_02_interaction_shortcuts.md",
+      "sha256": "751ace21a8c36cc27e0b6f427b6f10cc28efee26c131198a94a25d7b5ac5732f",
+      "size": 46456,
+      "sealed_at_utc": "2026-08-30T14:56:56.762173+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_03_engineering_reliability.md",
+      "sha256": "6428e8ff3e77fcb9937ccc15093acdbc1cfbf8edea7ce84fbd2eb3ed56f6f7fd",
+      "size": 52634,
+      "sealed_at_utc": "2026-08-30T15:01:43.966622+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_04_security_safety.md",
+      "sha256": "c1b68d115d7ccdfd1ed2abb804689738c9b837fb1636db985acf00fa5a7cb653",
+      "size": 61428,
+      "sealed_at_utc": "2026-08-30T15:07:59.088748+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_04_security_safety_supplement_1.md",
+      "sha256": "b8148cc2ff1e9ace40a6da9182315214afd0b94592149ea35f00e78fb07525cd",
+      "size": 22225,
+      "sealed_at_utc": "2026-08-30T15:15:08.298973+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\1\\sub_audit_05_performance_concurrency.md",
+      "sha256": "c62b4a7849df354c4e3ecb538547307f299619a8d6d4603fc125087a93fb4f8c",
+      "size": 41531,
+      "sealed_at_utc": "2026-08-30T15:00:59.822629+00:00"
+    }
+  ],
+  "missing_source_reports": [],
+  "finalized_at_utc": "2026-08-30T15:15:20.857913+00:00"
+}

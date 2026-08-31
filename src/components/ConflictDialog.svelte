@@ -1,33 +1,37 @@
-<!-- [v2.0.0] ConflictDialog.svelte — 파일 충돌 해결 다이얼로그 (싱글턴) -->
-<!-- App.svelte에서 단일 인스턴스로 마운트 — 듀얼 패널에서 중복 방지 -->
+<!-- [v2.1.0-alpha.7] job/conflict ID별 FIFO 충돌 다이얼로그 -->
 <script>
+    import { onMount } from "svelte";
     import { listen } from "../lib/tauri.js";
+    import { emit } from "@tauri-apps/api/event";
+    import { t } from "../lib/i18n.svelte.js";
+    import { createConflictQueue } from "../lib/conflict-queue.js";
+    import { createAsyncListenerGroup } from "../lib/async-listener-group.js";
+    import { modalFocus } from "../lib/modal-focus.js";
 
     // 다이얼로그 상태
     let visible = $state(false);
     let conflict = $state(null);
     let applyToAll = $state(false);
 
-    let unlisten = null;
+    const conflictQueue = createConflictQueue();
 
-    // 컴포넌트 마운트 시 전역 이벤트 리스너 등록 (한 번만)
-    $effect(() => {
-        registerListener();
-        return () => {
-            if (unlisten) {
-                unlisten();
-                unlisten = null;
-            }
-        };
-    });
-
-    async function registerListener() {
-        unlisten = await listen("file-conflict", (event) => {
-            conflict = event.payload;
+    onMount(() => {
+        const listeners = createAsyncListenerGroup();
+        listeners.add(listen("file-conflict", (event) => {
+            if (!conflictQueue.enqueue(event.payload)) return;
+            conflict = conflictQueue.current();
             applyToAll = false;
-            visible = true;
-        });
-    }
+            visible = Boolean(conflict);
+        }));
+        listeners.add(listen("file-op-progress", (event) => {
+            const payload = event.payload;
+            if (!payload?.jobId || payload.currentName !== "") return;
+            conflictQueue.discardJob(payload.jobId);
+            conflict = conflictQueue.current();
+            visible = Boolean(conflict);
+        }));
+        return () => listeners.dispose();
+    });
 
     // 응답 전송 — Tauri 이벤트로 백엔드에 전달
     async function respond(action) {
@@ -35,19 +39,23 @@
 
         // "모두 적용" 체크 시 _all 접미사
         let finalAction = action;
-        if (applyToAll && ["overwrite", "rename", "skip"].includes(action)) {
+        if (applyToAll && ["rename", "skip"].includes(action)) {
             finalAction = action + "_all";
         }
 
-        visible = false;
-        conflict = null;
+        const response = {
+            jobId: conflict.jobId,
+            conflictId: conflict.conflictId,
+            action: finalAction,
+        };
+        conflictQueue.resolve(response);
+        conflict = conflictQueue.current();
+        applyToAll = false;
+        visible = Boolean(conflict);
 
         try {
             // Tauri v2 이벤트 emit — payload는 JSON 직렬화됨
-            const emitFn = window.__TAURI__?.event?.emit;
-            if (emitFn) {
-                await emitFn("file-conflict-response", finalAction);
-            }
+            await emit("file-conflict-response", response);
         } catch (_) {}
     }
 
@@ -66,23 +74,28 @@
 
 {#if visible && conflict}
     <div class="conflict-overlay">
-        <div class="conflict-box">
+        <div
+            class="conflict-box"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="conflict-title"
+            tabindex="-1"
+            use:modalFocus={{ onEscape: () => respond("cancel"), initialFocusSelector: ".btn-cancel" }}
+        >
             <div class="conflict-header">
                 <span class="conflict-icon">⚠️</span>
-                <h3>파일 충돌</h3>
+                <h3 id="conflict-title">{t("conflictTitle")}</h3>
             </div>
 
             <div class="conflict-body">
                 <div class="conflict-info">
                     <p class="conflict-desc">
-                        대상 위치에 같은 이름의 {conflict.isDir
-                            ? "폴더"
-                            : "파일"}이(가) 이미 존재합니다.
+                        {t("conflictExists", { kind: conflict.isDir ? t("folder") : t("fileKind") })}
                     </p>
 
                     <div class="file-compare">
                         <div class="file-card source">
-                            <div class="file-card-header">📤 원본</div>
+                            <div class="file-card-header">📤 {t("sourceItem")}</div>
                             <div class="file-name" title={conflict.sourcePath}>
                                 {conflict.fileName}
                             </div>
@@ -92,7 +105,7 @@
                         </div>
                         <div class="arrow">→</div>
                         <div class="file-card target">
-                            <div class="file-card-header">📁 대상 (기존)</div>
+                            <div class="file-card-header">📁 {t("existingTarget")}</div>
                             <div class="file-name" title={conflict.targetPath}>
                                 {conflict.fileName}
                             </div>
@@ -108,7 +121,7 @@
                     <label class="apply-all">
                         <input type="checkbox" bind:checked={applyToAll} />
                         <span
-                            >남은 {conflict.remaining}개 항목에도 동일하게 적용</span
+                            >{t("applyRemaining", { n: conflict.remaining })}</span
                         >
                     </label>
                 {/if}
@@ -116,28 +129,22 @@
                 <!-- 선택 버튼 -->
                 <div class="conflict-actions">
                     <button
-                        class="btn btn-overwrite"
-                        onclick={() => respond("overwrite")}
-                    >
-                        🔄 덮어쓰기
-                    </button>
-                    <button
                         class="btn btn-rename"
                         onclick={() => respond("rename")}
                     >
-                        📝 이름 변경
+                        📝 {t("rename")}
                     </button>
                     <button
                         class="btn btn-skip"
                         onclick={() => respond("skip")}
                     >
-                        ⏭ 건너뛰기
+                        ⏭ {t("skip")}
                     </button>
                     <button
                         class="btn btn-cancel"
                         onclick={() => respond("cancel")}
                     >
-                        ⛔ 취소
+                        ⛔ {t("cancel")}
                     </button>
                 </div>
             </div>
@@ -282,15 +289,6 @@
         cursor: pointer;
         transition: all 0.15s ease;
         font-weight: 500;
-    }
-    .btn-overwrite {
-        background: rgba(220, 120, 40, 0.15);
-        color: #f0a050;
-        border-color: rgba(220, 120, 40, 0.3);
-    }
-    .btn-overwrite:hover {
-        background: rgba(220, 120, 40, 0.3);
-        border-color: rgba(220, 120, 40, 0.5);
     }
     .btn-rename {
         background: rgba(60, 140, 220, 0.15);

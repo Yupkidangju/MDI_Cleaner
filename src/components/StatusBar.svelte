@@ -13,10 +13,10 @@
   <span class="status-sep">│</span>
   <span class="status-item">{t('cacheHit')}</span>
   <span class="status-sep">│</span>
-  <span class="status-item">Left: {leftLabel}</span>
+  <span class="status-item">{t('leftPane')}: {leftLabel}</span>
   <span class="status-sep">│</span>
-  <span class="status-item">Right: {rightLabel}</span>
-  <span class="status-active">{activePane === 'left' ? '◀ Left' : 'Right ▶'}</span>
+  <span class="status-item">{t('rightPane')}: {rightLabel}</span>
+  <span class="status-active">{activePane === 'left' ? `◀ ${t('leftPane')}` : `${t('rightPane')} ▶`}</span>
 </div>
 
 <style>
