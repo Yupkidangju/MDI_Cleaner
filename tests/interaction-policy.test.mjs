@@ -90,6 +90,9 @@ test("closeTab lifecycle은 양쪽 job을 cancelling으로 만들고 owner를 �
   registry.start("tab-a:right", "right-job", "archive");
   assert.deepEqual(registry.requestTabClose("tab-a").map((job) => job.jobId).sort(), ["left-job", "right-job"]);
   assert.equal(registry.snapshotJob("left-job").status, "cancelling");
+  assert.throws(() => registry.detachTab("tab-a"), /JOB_ACTIVE_AT_DETACH/);
+  registry.finishCancelled("left-job");
+  registry.finishCancelled("right-job");
   registry.detachTab("tab-a");
   assert.equal(registry.snapshotOwner("tab-a:left"), null);
 });

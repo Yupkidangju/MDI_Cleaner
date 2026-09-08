@@ -5,6 +5,21 @@ on:
   pull_request:
 
 jobs:
+  node-minimum:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        node: ["20.19.0", "22.12.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
   test:
     runs-on: windows-latest
     steps:
@@ -37,6 +52,15 @@ jobs:
       - uses: rustsec/audit-check@v2
         with:
           working-directory: src-tauri
+      - run: cargo install cargo-audit --locked
+      - shell: pwsh
+        run: ./scripts/collect-dependency-evidence.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependency-target-evidence
+          path: artifacts/dependency-audit
+          if-no-files-found: error
 
   tauri-e2e:
     needs: test
@@ -93,7 +117,7 @@ jobs:
           $failed = $false
           try { ./scripts/test-package-smoke.ps1 -PortablePath output/MDI_Cleaner_Portable.exe -InstallerPath output/MDI_Cleaner_x64-setup.exe -EvidenceDir artifacts/package-smoke-failure -InjectFailureAfterInstall } catch { $failed = $true }
           $result = Get-Content artifacts/package-smoke-failure/result.json -Raw | ConvertFrom-Json
-          if (-not $failed -or -not $result.expectedFailureObserved -or -not $result.registryRemoved -or -not $result.installDirectoryRemoved) { throw "Package failure injection did not fail cleanly" }
+          if (-not $failed -or -not $result.expectedFailureObserved -or $result.uninstallExitCode -ne 0 -or $result.uninstallError -or -not $result.registryRemoved -or -not $result.installDirectoryRemoved) { throw "Package failure injection did not fail cleanly" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

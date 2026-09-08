@@ -2,8 +2,9 @@
 <!-- [v2.0.0] 읽기 전용 path prop + onNavigate 콜백 패턴 -->
 <script module>
   import { createSearchSessionStore } from "../lib/search-session-store.js";
+  import { cmd as searchCommand } from "../lib/tauri.js";
   // [v2.1.0-alpha.7] 탭 전환으로 컴포넌트가 재생성돼도 검색 세션을 탭·패널별로 보존한다.
-  const searchSessions = createSearchSessionStore();
+  const searchSessions = createSearchSessionStore((searchId) => searchCommand("cancel_search", { searchId }).catch(() => {}));
   if (typeof window !== "undefined" && !window.__mdi_searchSessionCleanupInstalled) {
     window.__mdi_searchSessionCleanupInstalled = true;
     window.addEventListener("mdi-tab-closing", (event) => {
@@ -15,6 +16,7 @@
 </script>
 <script>
   import { tick } from "svelte";
+  import { breadcrumbItems, parentPath } from "../lib/path-navigation.js";
   import { cmd, listen } from "../lib/tauri.js";
   import { t } from "../lib/i18n.svelte.js";
   import { formatSize, getFileIcon } from "../lib/utils.js";
@@ -137,6 +139,20 @@
   let searchError = $state("");
   let searchResultTabOpen = $state(false);
   let activeSearchId = $state("");
+  let observedSearchPath;
+  $effect(() => {
+    const currentPath = path;
+    if (observedSearchPath === undefined) { observedSearchPath = currentPath; return; }
+    if (observedSearchPath === currentPath) return;
+    observedSearchPath = currentPath;
+    const oldId = activeSearchId;
+    activeSearchId = "";
+    searchRunning = false;
+    searchResults = [];
+    searchResultTabOpen = false;
+    selectedIds = new Set();
+    if (oldId) void cmd("cancel_search", { searchId: oldId }).catch(() => {});
+  });
   let cancelledSearchIds = $state(new Set());
   let archiveJobId = $state("");
 
@@ -159,6 +175,7 @@
       searchItemKind, searchMaxResults, searchResults: [...searchResults],
       searchProgress: { ...searchProgress }, searchError, searchResultTabOpen,
       activeSearchId, searchRunning,
+      rootPath: path,
       cancelledSearchIds: new Set(cancelledSearchIds),
       completion: completion === undefined ? previous.completion : completion,
     });
@@ -166,6 +183,10 @@
 
   function restoreSearchSession(saved) {
     if (!saved) return;
+    if (saved.rootPath && saved.rootPath !== path) {
+      if (saved.activeSearchId && saved.searchRunning) void cmd("cancel_search", { searchId: saved.activeSearchId }).catch(() => {});
+      return;
+    }
     searchPanelOpen = saved.searchPanelOpen;
     searchQuery = saved.searchQuery;
     searchIncludeSubfolders = saved.searchIncludeSubfolders;
@@ -402,6 +423,14 @@
   });
 
   // ═══ [v2.0.0-alpha.3] 가상 스크롤 — displayFiles 기반 계산 ═══
+  $effect(() => {
+    const next = Math.max(0, Math.min(focusedIndex, displayFiles.length - 1));
+    if (next !== focusedIndex) {
+      focusedIndex = next;
+      scrollTop = Math.max(0, next * effectiveRowH - viewportHeight + effectiveRowH);
+      if (listEl) listEl.scrollTop = scrollTop;
+    }
+  });
   // 표시할 행 범위 계산 (스크롤 위치 + 뷰포트 높이 기반)
   let virtualRange = $derived.by(() => {
     const totalItems = displayFiles.length;
@@ -441,7 +470,7 @@
   }
 
   function displayType(file) {
-    if (file.isDir) return "Folder";
+    if (file.isDir) return t("folder");
     const dotIdx = extensionIndex(file.name);
     return dotIdx > 0 ? file.name.slice(dotIdx + 1).toUpperCase() : "";
   }
@@ -476,26 +505,6 @@
     if (p.startsWith("\\\\?\\UNC\\")) return `\\\\${p.slice(8)}`;
     if (p.startsWith("\\\\?\\")) return p.slice(4);
     return p;
-  }
-
-  function breadcrumbItems(p) {
-    if (!p) return [];
-    const normalized = displayPath(p).replace(/\\/g, "/");
-    const parts = normalized.split("/").filter(Boolean);
-    if (!parts.length) return [{ label: p, path: p }];
-
-    const items = [];
-    let acc = "";
-    for (const part of parts) {
-      if (/^[A-Za-z]:$/.test(part)) {
-        acc = `${part}\\`;
-        items.push({ label: acc, path: acc });
-      } else {
-        acc = acc ? `${acc.replace(/\\$/, "")}\\${part}` : part;
-        items.push({ label: part, path: acc });
-      }
-    }
-    return items;
   }
 
   let breadcrumbs = $derived(breadcrumbItems(path));
@@ -536,14 +545,8 @@
   }
 
   function goUp() {
-    if (!path) return;
-    const parts = displayPath(path).replace(/\\/g, "/").split("/").filter(Boolean);
-    if (parts.length <= 1) return;
-    parts.pop();
-    // Windows 드라이브 루트 처리
-    let parent = parts.join("\\");
-    if (parts.length === 1 && parent.endsWith(":")) parent += "\\";
-    void navigateToValidated(parent);
+    const parent = parentPath(path);
+    if (parent) void navigateToValidated(parent);
   }
 
   // 폴더는 현재 패널로 이동하고 파일은 명시적 activation에서만 OS 기본 앱으로 연다.
@@ -932,7 +935,7 @@
       saveSearchSession(completion);
       const response = await completion;
       // [v2.1.0-alpha.7] 취소되었거나 새 검색으로 교체된 응답은 현재 결과를 덮어쓰지 않는다.
-      if (activeSearchId !== searchId || cancelledSearchIds.has(searchId)) return;
+      if (activeSearchId !== searchId || path !== rootPath || cancelledSearchIds.has(searchId)) return;
       searchResults = response?.results || [];
       searchProgress = { ...searchProgress, matched: searchResults.length, done: true };
       for (const warning of response?.warnings || []) {
@@ -1194,6 +1197,7 @@
 
   // ─── 삭제 (확인 다이얼로그 필수) ───────────────────────
   function doDeleteRequest() {
+    if (paneJobRegistry.active(`${tabId}:${side}`)) return;
     const paths = getSelectedPaths();
     if (!paths.length) return;
 
@@ -1212,6 +1216,7 @@
   }
 
   async function doDeleteConfirmed(paths) {
+    if (paneJobRegistry.active(`${tabId}:${side}`)) return;
     try {
       const result = await cmd("delete_items", { paths });
 
@@ -1240,6 +1245,7 @@
   // ─── 이름변경 (인라인 편집) ────────────────────────────
   // [수정] ESC → 취소 시 blur 이벤트에서 커밋하지 않도록 플래그 관리
   function startRename() {
+    if (paneJobRegistry.active(`${tabId}:${side}`)) return;
     const paths = getSelectedPaths();
     if (paths.length !== 1) return;
     const file = sourceFiles.find((f) => f.path === paths[0]);
@@ -1250,6 +1256,7 @@
   }
 
   async function commitRename() {
+    if (paneJobRegistry.active(`${tabId}:${side}`)) return;
     // ESC로 취소된 경우 커밋하지 않음
     if (renameCancelled) {
       renamingPath = "";
@@ -1293,11 +1300,13 @@
 
   // ─── 새 폴더 생성 ─────────────────────────────────────
   function startCreateFolder() {
+    if (paneJobRegistry.active(`${tabId}:${side}`)) return;
     creatingFolder = true;
     newFolderName = t("newFolder");
   }
 
   async function commitCreateFolder() {
+    if (paneJobRegistry.active(`${tabId}:${side}`)) return;
     if (!newFolderName.trim() || !path) {
       creatingFolder = false;
       return;
@@ -1324,6 +1333,14 @@
   }
 
   // ─── 압축 및 공유 (Phase 4F) ──────────────────────────
+  function showArchiveResult(result, successKey) {
+    if (result?.cancelled) window.__mdi_toast?.(t("scanCancelled"), "info", 3000);
+    else if (!result || result.partial || result.skipped || result.errors?.length) {
+      window.__mdi_toast?.(t("skippedItems", { n: (result?.skipped || 0) + (result?.partial || 0) }), "warn", 4000);
+    } else window.__mdi_toast?.(t(successKey), "success", 2000);
+    for (const error of result?.errors || []) window.__mdi_toast?.(String(error), "error", 5000);
+  }
+
   async function doCompress() {
     const paths = getSelectedPaths();
     if (!paths.length || !path) return;
@@ -1335,8 +1352,8 @@
     fileOpVisible = true;
     window.__mdi_toast?.(`📦 ${t("compressing")}`, "info", 2000);
     try {
-      await cmd("compress_files", { jobId, sources: paths, targetZip });
-      window.__mdi_toast?.(`✅ ${t("compressComplete")}`, "success", 2000);
+      const result = await cmd("compress_files", { jobId, sources: paths, targetZip });
+      showArchiveResult(result, "compressComplete");
       doLoadFiles(path);
       notifyTreeRefresh();
     } catch (e) {
@@ -1350,7 +1367,7 @@
 
   async function doExtract() {
     const paths = getSelectedPaths();
-    if (paths.length !== 1 || !path) return;
+    if (paths.length !== 1 || !path || !/\.zip$/i.test(paths[0])) return;
 
     const zipPath = paths[0];
     const jobId = `extract-${tabId || "tab"}-${side}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -1359,8 +1376,8 @@
     fileOpVisible = true;
     window.__mdi_toast?.(`📦 ${t("extracting")}`, "info", 2000);
     try {
-      await cmd("extract_zip", { jobId, zipPath, destDir: path });
-      window.__mdi_toast?.(`✅ ${t("extractComplete")}`, "success", 2000);
+      const result = await cmd("extract_zip", { jobId, zipPath, destDir: path });
+      showArchiveResult(result, "extractComplete");
       doLoadFiles(path);
       notifyTreeRefresh();
     } catch (e) {
@@ -1410,6 +1427,10 @@
     // 인라인 편집 중에는 단축키 비활성화
     if (editing || renamingPath || creatingFolder) return;
     const key = e.key.toLowerCase();
+    if (paneJobRegistry.active(`${tabId}:${side}`) && (key === "delete" || key === "f2" || (e.ctrlKey && ["v", "x", "n"].includes(key)))) {
+      e.preventDefault();
+      return;
+    }
     const paneShortcut = resolvePaneShortcut(e);
     if (paneShortcut) {
       e.preventDefault();
@@ -1499,6 +1520,7 @@
       {
         icon: "📂",
         label: t("zipExtract"),
+        disabled: selectedFiles.length !== 1 || selectedFiles[0]?.isDir || !/\.zip$/i.test(selectedFiles[0]?.name || ""),
         shortcut: "",
         action: doExtract,
       },
@@ -1517,7 +1539,7 @@
           // [v2.0.0-alpha.3] 선택된 폴더가 있으면 해당 폴더, 없으면 현재 경로 기준
           const paths = getSelectedPaths();
           const selFile =
-            paths.length === 1 ? files.find((f) => f.path === paths[0]) : null;
+            paths.length === 1 ? sourceFiles.find((f) => f.path === paths[0]) : null;
           const scanTarget = selFile && selFile.isDir ? selFile.path : path;
           if (scanTarget) {
             window.__mdi_startScan?.(scanTarget, side);
@@ -1696,7 +1718,7 @@
         <label><input type="checkbox" bind:checked={searchMatchCase} disabled={searchRunning} /> {t("matchCase")}</label>
         <span class="search-scope" title={ensureSearchScope()}>{t("scope")} {ensureSearchScope() || "—"}</span>
       </div>
-      <div class="search-status">
+      <div class="search-status" role="status" aria-live="polite">
         {#if searchRunning}
           {t("searchingStatus", { processed: searchProgress.processed, matched: searchProgress.matched })} · {searchProgress.currentPath}
         {:else if searchError}
@@ -1711,7 +1733,7 @@
   {/if}
 
   {#if searchResultTabOpen}
-    <div class="result-tabs" role="tablist" aria-label={t("searchResults")}>
+    <div class="result-tabs" role="group" aria-label={t("searchResults")}>
       <button class:active={searchResultTabOpen} title={activeSearchId}>{t("searchResults")} ({searchResults.length})</button>
       <button class="close-result" onclick={clearSearchResults} title={t("closeSearchResults")}>{t("close")}</button>
     </div>

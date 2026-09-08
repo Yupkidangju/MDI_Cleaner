@@ -9,10 +9,6 @@
 </script>
 
 <div class="status-bar">
-  <span class="status-item">📊 {t('ready')}</span>
-  <span class="status-sep">│</span>
-  <span class="status-item">{t('cacheHit')}</span>
-  <span class="status-sep">│</span>
   <span class="status-item">{t('leftPane')}: {leftLabel}</span>
   <span class="status-sep">│</span>
   <span class="status-item">{t('rightPane')}: {rightLabel}</span>

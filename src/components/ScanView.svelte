@@ -64,6 +64,9 @@
     let focusedScanFileIndex = $state(0);
     const SCAN_ROW_HEIGHT = 32;
     const SCAN_OVERSCAN_ROWS = 10;
+    $effect(() => {
+        focusedScanFileIndex = Math.max(0, Math.min(focusedScanFileIndex, selectableItems.length - 1));
+    });
 
     function beginPaneJob(jobId) {
         if (paneJobRegistry.start(`${tabId}:${side}`, jobId, "file")) return true;
@@ -110,7 +113,7 @@
         filterExt = session.filterExt || "all";
         filterSize = session.filterSize || "all";
         stats = session.stats || { scanned: 0, groups: 0 };
-        isScanning = session.isScanning || false;
+        isScanning = false;
         scanPercent = session.scanPercent || 0;
         scanPhase = session.scanPhase || "";
         scanInfo = session.scanInfo || "";
@@ -119,7 +122,7 @@
         scanSpeed = session.scanSpeed || 0;
         scanElapsed = session.scanElapsed || 0;
         scanStartTime = session.scanStartTime || 0;
-        scanAttempted = session.scanAttempted || false;
+        scanAttempted = session.isScanning ? false : session.scanAttempted || false;
     });
 
     // 확인 다이얼로그 상태
@@ -408,6 +411,7 @@
     let scanListeners = null;
     let timerInterval = null;
     let activeRunId = "";
+    let cancelRequestedRunId = "";
     let runSequence = 0;
     let disposed = false;
 
@@ -436,6 +440,7 @@
     }
 
     async function startScan() {
+        if (isScanning || disposed) return;
         if (!scanPath) {
             window.__mdi_toast?.(t("selectFolder"), "warn", 2000);
             return;
@@ -443,6 +448,7 @@
 
         const runId = `${scanId || `${tabId}-${side}`}-run-${++runSequence}-${Date.now()}`;
         activeRunId = runId;
+        cancelRequestedRunId = "";
         scanListeners?.dispose();
         const listeners = createAsyncListenerGroup();
         scanListeners = listeners;
@@ -504,8 +510,12 @@
         }
 
         // prepare + scan 호출 — Phase 3A 세션 식별자를 백엔드에 전달
-        await cmd("prepare_scan", { scanId: runId });
         try {
+            await cmd("prepare_scan", { scanId: runId });
+            if (disposed || activeRunId !== runId || cancelRequestedRunId === runId) {
+                await cmd("cancel_scan", { scanId: runId });
+                return;
+            }
             const result = await cmd("scan_path", { path: scanPath, scanId: runId, tabId, side });
             if (disposed || activeRunId !== runId || result?.scanId !== runId) return;
             if (result) {
@@ -514,8 +524,8 @@
                 selectedIds = new Set();
                 persistSession({ files, stats, selectedIds: [] });
                 window.__mdi_toast?.(
-                    t("scanComplete", { n: stats.scanned, g: stats.groups }),
-                    "success",
+                    t(result.complete === false ? "scanIncomplete" : "scanComplete", { n: stats.scanned, g: stats.groups }),
+                    result.complete === false ? "warn" : "success",
                     3000,
                 );
                 for (const warning of result.warnings || []) {
@@ -530,13 +540,13 @@
             } else {
                 window.__mdi_toast?.(`⚠️ ${msg}`, "error", 5000);
             }
+        } finally {
+            finishScan(runId);
         }
-
-        finishScan(runId);
     }
 
     function finishScan(runId = activeRunId) {
-        if (runId !== activeRunId) return;
+        if (disposed || runId !== activeRunId) return;
         isScanning = false;
         scanPhase = "";
         clearInterval(timerInterval);
@@ -549,16 +559,21 @@
 
     async function cancelScan() {
         const runId = activeRunId;
-        if (runId) await cmd("cancel_scan", { scanId: runId });
-        finishScan(runId);
-        persistSession({ isScanning: false, scanPhase: "", scanInfo: "" });
-        window.__mdi_toast?.(t("scanCancelled"), "info", 2000);
+        if (!runId) return;
+        cancelRequestedRunId = runId;
+        try {
+            await cmd("cancel_scan", { scanId: runId });
+        } catch (error) {
+            window.__mdi_toast?.(String(error), "error", 5000);
+        }
     }
 
     onDestroy(() => {
         disposed = true;
         const runId = activeRunId;
         if (runId) cmd("cancel_scan", { scanId: runId }).catch(() => {});
+        isScanning = false;
+        if (runId) { scanAttempted = false; persistSession({ isScanning: false, scanAttempted: false }); }
         scanListeners?.dispose();
         scanListeners = null;
         clearInterval(timerInterval);
@@ -694,6 +709,7 @@
     // 삭제 + Undo
     // ═══════════════════════════════════════════════════════════════════
     function doDeleteRequest() {
+        if (paneJobRegistry.active(`${tabId}:${side}`)) return;
         const ids = [...selectedIds];
         if (!ids.length) return;
 
@@ -906,6 +922,10 @@
             e.preventDefault();
             selectAll();
         }
+        if ((e.ctrlKey || e.metaKey) && (key === "c" || key === "x")) {
+            e.preventDefault();
+            copySelectionToClipboard(key === "c" ? "copy" : "cut");
+        }
         if (e.key === "Delete" && selectedIds.size) {
             e.preventDefault();
             doDeleteRequest();
@@ -972,8 +992,7 @@
         return () => {
             clearInterval(timerInterval);
             persistSession();
-            unlistenProgress?.();
-            unlistenGrouping?.();
+            scanListeners?.dispose();
         };
     });
 </script>
@@ -989,7 +1008,7 @@
             </h3>
 
             <!-- 프로그레스 바 -->
-            <div class="prog-bar">
+            <div class="prog-bar" role="progressbar" aria-label={t("scanning")} aria-valuemin="0" aria-valuemax="100" aria-valuenow={scanPercent}>
                 <div class="prog-fill" style="width: {scanPercent}%"></div>
             </div>
             <div class="prog-pct">{scanPercent}%</div>
@@ -1194,7 +1213,7 @@
                         </span>
                         <span class="grp-label">{item.label}</span>
                         <span class="grp-meta">
-                            {item.fileCount} files · {formatSize(
+                            {item.fileCount} {t("items")} · {formatSize(
                                 item.totalSize,
                             )}
                         </span>
@@ -1223,6 +1242,7 @@
                         >
                             <input
                                 type="checkbox"
+                                aria-label={item.file.name}
                                 checked={selectedIds.has(item.file.id)}
                                 onchange={() => toggleSelect(item.file.id)}
                             />

@@ -32,6 +32,7 @@ export async function cmd(name, args) {
             else if (terminal.errors.length) paneJobRegistry.finishFailed(args.jobId, terminal)
             else paneJobRegistry.finishSuccess(args.jobId, terminal)
         }
+        if (Array.isArray(result?.errors)) result.errors = result.errors.map(localizeBackendError)
         return result
     } catch (e) {
         const error = localizeBackendError(e)

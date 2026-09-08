@@ -8,7 +8,7 @@
 로컬 빌드를 구동하기 위해 아래 환경 도구들이 사전에 설치 및 설정되어야 한다.
 
 - **OS**: Windows 10/11 x64
-- **Node.js**: LTS v18.16.0 이상 (npm v9.0.0 이상)
+- **Node.js**: `^20.19.0 || ^22.12.0 || >=24.0.0` (잠금 Vite/plugin engine 교집합). CI 기본은 Node 22이며 최소 버전 실증은 별도로 기록한다.
 - **Rust**: Rustup 최신 안정판 (Stable Channel 1.70.0 이상, target: `x86_64-pc-windows-msvc`)
 - **C++ Build Tools**: Visual Studio Build Tools 2022 (C++를 사용한 데스크톱 개발 컴포넌트 필수 설치)
 
@@ -259,6 +259,8 @@ R11 concurrent wrapper는 각 pass에서 다음 source별 2탭→1탭 수렴도 
 이 명령은 `Get-Disk/Get-Volume`에서 non-system USB·Removable을 확인한 뒤 `D:\MDI_Cleaner_R13_<runId>`와 `tests\.runtime\r13-physical-*`에만 fixture를 만든다. Cargo `physical-tests` feature로 identity race, simultaneous target conflict, C:→D: source-delete failure를 실행하고 성공·실패 모두 두 fixture root를 정리한다. USB drive letter와 기존 사용자 파일은 변경하지 않는다.
 
 ### 14차 tab-add 및 release artifact freshness gate
+
+2026-09-08 정정: `test-package-smoke.ps1`은 기존 설치가 있으면 실행하지 않으며, 새 테스트는 실행별 고유 설치 root와 새 registry entry만 소유한다. 설치본/Portable hash 불일치는 `PACKAGE_PAYLOAD_HASH_MISMATCH`로 실패한다. 과거 NSIS metadata 변환 추정은 증명되지 않았으므로 예외 승인으로 사용하지 않는다. 최소 Node 버전 실증, 새 package payload chain 및 실제 CI 결과는 2차 통합 감사 실행 기록에서 별도로 판정한다.
 
 concurrent setup은 tab-add 요청마다 App lifecycle과 Windows UIA가 10초 안에 같은 count·tab ID 집합·active selection으로 수렴한 뒤 다음 요청을 수행한다. `scripts/test-r14-multibatch-e2e.ps1`은 동일 debug binary로 독립 3 batch, 각 3 session × 3 pass를 retry 없이 실행하고 pass별 `tabAddConvergence` artifact와 binary SHA-256을 검증한다.
 

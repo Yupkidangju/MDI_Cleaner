@@ -1,5 +1,5 @@
 /** 탭·패널 검색 상태를 컴포넌트 수명주기와 분리해 보존한다. */
-export function createSearchSessionStore() {
+export function createSearchSessionStore(cancel = () => {}) {
     const sessions = new Map();
     const closedTabs = new Set();
     const key = (tabId, side) => `${tabId}:${side}`;
@@ -15,7 +15,11 @@ export function createSearchSessionStore() {
         closeTab(tabId) {
             closedTabs.add(tabId);
             for (const sessionKey of sessions.keys()) {
-                if (sessionKey.startsWith(`${tabId}:`)) sessions.delete(sessionKey);
+                if (sessionKey.startsWith(`${tabId}:`)) {
+                    const session = sessions.get(sessionKey);
+                    if (session?.activeSearchId && session.searchRunning) cancel(session.activeSearchId);
+                    sessions.delete(sessionKey);
+                }
             }
         },
         has(tabId, side) {

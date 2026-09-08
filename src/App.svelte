@@ -1,5 +1,6 @@
 <!-- [v2.0.0] App.svelte — 루트 레이아웃 (Commander 스타일 듀얼 패널) -->
 <script>
+  import { paneJobRegistry } from "./lib/pane-job-registry.js";
   import { tick } from "svelte";
   import "./global.css";
   import MenuBar from "./components/MenuBar.svelte";
@@ -39,6 +40,7 @@
       showHidden: false,
       showExtensions: true,
       showItemCheckboxes: false,
+      showPreview: false,
     };
   }
 
@@ -60,6 +62,7 @@
       showHidden: Boolean(raw?.showHidden),
       showExtensions: raw?.showExtensions !== false,
       showItemCheckboxes: Boolean(raw?.showItemCheckboxes),
+      showPreview: Boolean(raw?.showPreview),
     };
   }
 
@@ -263,10 +266,15 @@
     commitClose: ({ tabId, remainingTabs, nextActiveTabId, context }) => {
       tabs = remainingTabs;
       activeTabId = nextActiveTabId;
+      paneJobRegistry.releaseTabClose(tabId);
       committedCloseIds = [...committedCloseIds.filter((id) => id !== tabId), tabId].slice(-32);
       void restoreTabFocus(nextActiveTabId, context?.source || "programmatic");
     },
     onReservationsChanged: (reserved) => {
+      for (const tabId of closingTabs) {
+        if (!reserved.has(tabId)) paneJobRegistry.releaseTabClose(tabId);
+      }
+      for (const tabId of reserved) paneJobRegistry.blockTabAdmission(tabId);
       closingTabs = reserved;
     },
     onError: (error) => {

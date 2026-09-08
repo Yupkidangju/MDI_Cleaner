@@ -332,6 +332,10 @@
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       focusAdjacentTreeItem(event, event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const items = [...event.currentTarget.closest('[role="tree"]').querySelectorAll('.quick-access-node')];
+      (event.key === "Home" ? items[0] : items.at(-1))?.focus();
     }
   }
 
@@ -609,12 +613,12 @@
   <div class="tree-list" role="tree" aria-label={t("file")}>
     {#if quickAccess.length}
       <div class="tree-section-title">{t("quickAccess")}</div>
-      {#each quickAccess as item}
+      {#each quickAccess as item, quickIndex}
         <div
           class="tree-node quick-access-node"
           role="treeitem"
           aria-selected={selectedPath === item.path}
-          tabindex={selectedPath === item.path ? 0 : -1}
+          tabindex={selectedPath === item.path || quickIndex === 0 ? 0 : -1}
           onkeydown={(event) => handleQuickKeydown(event, item)}
           class:selected={selectedPath === item.path}
           onclick={() => selectQuickAccess(item)}

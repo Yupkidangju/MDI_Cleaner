@@ -26,6 +26,12 @@
 - 전체 디스크 WebView 잔여 위험을 인간 승인 대기로 추적하는 `docs/security/accepted_risks.md`를 추가했다.
 
 ### Fixed
+- 16차 감사: ZIP namespace의 모든 기존 key 전수 순회를 부모 경로 인덱스로 대체하고, 비활성 메뉴 항목의 초기·방향키 focus를 건너뛰며 전체 비활성·닫기 focus 복원을 처리한다.
+- package smoke와 release/CI consumer가 uninstall non-zero를 cleanup flags와 별도로 실패 판정한다. archive enumeration에 operation을 전달해 ScanView 재연결 시 extract 표시를 유지한다.
+- 2차 통합 감사 대응: 모든 사용자 payload rename 확정에 no-replace를 적용하고 승인 root 이름 변경·이동을 거부한다. cross-volume 대상 소유권이 불명확한 오류에서 path-only rollback 삭제를 제거한다.
+- ZIP marker payload 누락·경로 중복, 파일별 scan 실패 누락과 hash 중 취소, close admission/ACK deadline, archive Cancel 라우팅을 보강한다.
+- UNC breadcrumb/Up, Icons Shift 이동, Scan Ctrl+C/X, Quick Access 진입, thumbnail dispose/대기열 상한과 일부 focus·locale·접근성 결함을 수정한다.
+- package smoke 기존 설치 보존·고유 설치 root·payload hash fail-closed 검사와 dependency reverse-tree 증거 수집을 추가한다. 객체 pinning·새 package provenance·전체 실기 gate는 아직 HOLD이며 `docs/multi_audit/2/remediation_evidence.md`를 따른다.
 - 14차 감사 대응으로 concurrent E2E의 각 tab-add 뒤 App lifecycle과 UIA count·ID·selected active의 10초 bounded convergence를 추가하고, 동일 binary 독립 3 batch × 3 session × 3 pass 무재시도 gate를 추가했다.
 - physical no-replace 수정이 포함된 current source에서 Portable/NSIS를 재빌드하고 source/worktree·build·package·installed exe 해시, 정상/주입 실패 install/start/uninstall cleanup을 단일 release artifact로 보존한다.
 - package smoke가 절대경로 입력을 프로젝트 root에 중복 결합하던 문제를 수정하고 portable/설치본 기동 상태와 크기·독립 해시를 기록한다.

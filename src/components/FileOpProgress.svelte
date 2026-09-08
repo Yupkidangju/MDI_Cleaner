@@ -39,7 +39,7 @@
             if (snapshot.progress) {
                 const payload = snapshot.progress;
                 progress = payload.bytesDiscovered !== undefined
-                    ? { currentName: payload.currentName || "", bytesDone: payload.bytesDiscovered || 0, totalBytes: 0, operation: archiveJobId.startsWith("extract-") ? "extract" : "compress", itemsDone: payload.itemsDone || 0 }
+                    ? { currentName: payload.currentName || "", bytesDone: payload.bytesDiscovered || 0, totalBytes: 0, operation: payload.operation || progress.operation, itemsDone: payload.itemsDone || 0 }
                     : { ...payload, itemsDone: payload.itemsDone || 0 };
             }
             cancelling = Boolean(snapshot.cancelling);
@@ -51,16 +51,15 @@
         cancelling = true;
         const jobId = archiveJobId || fileOpJobId;
         if (jobId) paneJobRegistry.requestCancel(jobId);
-        if (archiveJobId) {
-            try {
-                await cmd("cancel_archive_job", { jobId: archiveJobId });
-            } catch (_) {}
-            return;
-        }
-        if (fileOpJobId) {
-            try {
-                await cmd("cancel_file_op", { jobId: fileOpJobId });
-            } catch (_) {}
+        if (!jobId) { cancelling = false; return; }
+        const type = paneJobRegistry.snapshotJob(jobId)?.type;
+        try {
+            if (type === "archive" || archiveJobId) await cmd("cancel_archive_job", { jobId });
+            else await cmd("cancel_file_op", { jobId });
+        } catch (error) {
+            paneJobRegistry.markCancelFailed(jobId, error);
+            cancelling = false;
+            window.__mdi_toast?.(String(error), "error", 5000);
         }
     }
 

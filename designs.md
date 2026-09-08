@@ -1,5 +1,15 @@
 # MDI Cleaner 시스템 디자인 명세 (designs.md)
 
+## 2026-09-08 2차 감사 보강
+
+16차 보강: context menu는 활성 menuitem으로만 초기/Up/Down/Home/End focus를 이동한다. 전부 disabled이면 메뉴 container를 focus하고 Escape로 닫을 수 있다. Escape·action·outside close는 invoker를 복원하되 action이 새로 여는 modal의 focus를 사후에 덮어쓰지 않는다.
+
+- 경로 이동의 breadcrumb/Up은 UNC server/share를 단일 절대 root로 취급한다.
+- Gallery Shift+Arrow/Home/End는 기존 선택 anchor를 사용한다. 데이터 축소 시 focus index와 가상 scroll을 보정한다. Quick Access는 별도 최초 Tab 진입점을 제공하고 내부 Arrow/Home/End로 순회한다.
+- 검색 결과 표면은 실제 탭 전환 widget이 아닌 결과 제어 group이다. search 상태는 polite status, scan 수치는 이름 있는 progressbar로 노출한다.
+- archive Cancel은 registry type을 기준으로 IPC를 선택한다. 취소 실패는 오류와 재시도 가능 상태로 표시한다. 같은 pane 작업 중 Delete/rename/붙여넣기 shortcut은 차단하되 반대 pane와 Cancel은 유지한다.
+- ScanView unmount는 해당 run의 취소를 요청하고 다음 mount는 진행 중 boolean을 복원하지 않는다. worker terminal의 전체 수명 실기 검증은 2차 감사 evidence의 미완료 항목을 따른다.
+
 이 문서는 **MDI Cleaner**의 사용자 인터페이스(UI), 사용자 경험(UX), 화면 레이아웃 및 디자인 토큰을 규정하는 설계 지침서(Source of Truth)다.
 
 ---

@@ -1044,7 +1044,9 @@ interface AsyncResult<T> {
 - conflict 응답은 `jobId + conflictId`가 모두 같은 waiter만 깨운다. file job 취소는 conflict 대기를 100ms 이내 종료한다.
 - copy/move의 `onConflict` 허용값은 `ask | auto_rename | skip`이다. 안전한 원자 overwrite가 없으므로 overwrite 요청과 버튼은 제공하지 않는다.
 - file staging commit은 Windows `MoveFileExW`에 `MOVEFILE_REPLACE_EXISTING`을 주지 않는 no-replace 경로를 사용한다. 동시에 같은 target을 확정하는 두 job 중 하나만 성공하고 다른 job은 conflict/error로 남아 기존 target을 덮어쓰지 않는다.
+- 이 no-replace 경계는 파일·디렉터리 복사, 같은 볼륨 이동, 이름 변경, ZIP 압축·해제의 모든 payload 확정에 적용한다. 승인 root 자체의 이동·이름 변경은 거부하고 child rename도 대상 scope를 다시 검증한다.
 - move의 copy+delete fallback은 Windows `ERROR_NOT_SAME_DEVICE`에서만 허용한다. copy 전후 source와 destination digest가 일치할 때만 원본을 삭제하며, 원본 삭제 실패는 `partial`로 반환한다.
+- 확정된 cross-volume target의 digest 불일치 또는 원본 삭제 전 취소에서는 양쪽 경로를 보존하고 partial/error로 보고한다. path만으로 확정 target을 rollback 삭제하지 않는다. object-bound 원본 삭제·parent 경합 보장은 별도 검증 전 완료로 주장하지 않는다.
 - 같은 pane의 두 번째 file/archive job은 `PANE_JOB_ALREADY_ACTIVE`로 거부한다. backend 전역 동시 job 상한은 종류별 8개다.
 
 ### 경로·archive·cache hard boundary
@@ -1056,10 +1058,12 @@ interface AsyncResult<T> {
 - ZIP 입력/출력 기본 상한은 항목 65,000개, 단일 항목 8GiB, 총 20GiB, 압축률 200:1이다. 쓰기 전 사용자가 쓸 수 있는 free space에서 예상 출력과 `max(2GiB, 예상 출력의 10%)` reserve를 확보한다.
 - archive marker는 진단 정보일 뿐 삭제 권한이 아니다. 시작 시와 session root grant 시 어떤 사용자 루트 staging도 자동 삭제하지 않는다. crash 잔여물 정리는 향후 앱 전용 보호 journal 또는 사용자 확인 UX가 설계되기 전까지 보존 우선이다.
 - verified delete는 각 항목의 마지막 identity+전체 hash preflight 직후 path 기반 Windows 휴지통 API를 호출하는 best-effort 계약이다. 검증 객체와 recycle 객체의 OS 원자적 결합은 현재 미보장이다. 이 잔여 위험은 2026-08-31 방은호 개발책임자가 안정성 테스트 목적, 디스크 내용의 파일 생성·삭제를 포함한 모든 동작 범위로 2026-08-31까지 명시 승인했으며 만료 또는 구현·권한 scope 변경 시 재검토한다.
+- verified-delete의 전체 hash/recycle I/O는 blocking worker에서 실행한다. 이는 기존 고정 artifact 승인을 새 source에 확장하거나 object pinning을 보장하는 변경이 아니다.
 - copy/move/archive job은 observable app-lifetime store가 owner/type/latest progress/cancelling/terminal/error snapshot을 보존한다. FilePane과 ScanView는 mount 시 즉시 replay를 받으며, tab close는 해당 탭 양쪽 job을 취소한다.
 - job lifecycle의 유일한 상태 전이 API는 `start → updateProgress/requestCancel|markCancelFailed → finishSuccess|finishCancelled|finishFailed → detachTab/prune`이다. `waitForTerminal`은 close transaction만 소비한다. UI는 snapshot replay 뒤 임의 초기화를 하지 않는다. mouse ×, `Ctrl+W`, tab `Delete`, programmatic close는 모두 async `App.closeTab()` 하나를 통과한다.
 - terminal snapshot은 owner당 최신 1개와 전역 최대 64개/10분 TTL로 제한하고 empty subscriber는 즉시 제거한다.
 - tab close는 fail-closed transaction이다. `requestCancel → backend cancel ack → cancelled terminal snapshot → filesystem staging cleanup → close event/owner detach` 순서를 강제한다. cancel reject, timeout, terminal 불일치에서는 탭을 유지하고 job 추적·취소 UI를 보존한다.
+- close snapshot부터 App close commit까지 해당 탭의 신규 job admission은 닫는다. 실패 시 admission은 복구하며 기존 job 추적은 유지한다. cancel ACK와 terminal 대기는 전체 15초 deadline을 공유하고 늦은 응답은 detach 권한을 갖지 않는다.
 - 서로 다른 탭의 close transaction은 App-level FIFO coordinator 하나가 직렬화한다. close 호출은 backend 취소 전에 `현재 탭 수 - 예약된 서로 다른 close 수 >= 1`을 동기적으로 검사하고 tab ID를 예약한다. 마지막 탭이 되게 하는 요청과 같은 탭의 중복 요청은 cancel event 없이 거부한다. transaction 완료 후 제거 직전에도 최소 한 탭을 재검증하며, `activeTabId`는 반드시 남은 탭 ID 중 하나로 원자적으로 교체한다.
 - close UI는 예약된 탭과 추가 예약이 최소 한 탭 불변조건을 위반하는 동안 mouse ×와 tab `Delete`를 비활성화한다. delayed cancel barrier에서 mouse ×, tab `Delete`, programmatic close가 같은 tick에 경쟁해도 정확히 한 탭 이상이 남고 unhandled rejection이나 유효하지 않은 `activeTabId`가 없어야 한다.
 - concurrent close E2E는 입력별로 `source`, `tabId`, `requested`, `focusRequired`, `focused`, `accepted`, `reserved`, `committed`, `error`, 관측 lifecycle state와 timestamp를 run artifact에 기록한다. Delete는 대상 tab의 exact keyboard focus를 확인한 뒤 발행하고, 각 입력은 다음 입력 전에 해당 tab ID가 reservation state에 나타날 때까지 bounded wait한다. 동일 source-built binary의 3개 session에서 session당 3 pass, 총 9 positive barrier가 retry 없이 통과해야 한다.
@@ -1084,6 +1088,10 @@ interface AsyncResult<T> {
 | 100k renderer | p95 frame 18.2ms 이하(55fps), long task 50ms 초과 0건 목표 |
 
 ### 빌드·테스트·공급망 완료 게이트
+
+2026-09-08 16차 보강: ZIP namespace 충돌 판정은 entry와 필요한 부모 경로 인덱스로 수행하며 모든 기존 entry의 반복 순회를 금지한다. 메뉴 방향키/초기 focus는 native disabled 항목을 제외한다. package smoke는 cleanup 성공과 uninstaller exit 0을 모두 요구하며 설치 미시작은 uninstall 검사 대상에서 제외한다.
+
+2026-09-08 정정: 지원 Node는 잠금 Vite/plugin 교집합 `^20.19.0 || ^22.12.0 || >=24.0.0`이다. Gallery 썸네일은 120×120, 별도 Preview는 400×300이며 최대 동시 decode 4개와 pending 64개를 공유한다. `candidateHash`는 현재 후보 축소 consumer가 없는 진단 필드이며 exact 판정은 full hash를 사용한다. `get_zip_info`는 main WebView에서 호출되지 않는 내부 잔여 command다. 이전 schema 예시의 scalar/optional scan ID보다 실제 owner/run 식별 계약과 현재 model을 우선한다.
 
 - `build.ps1`은 `$PSScriptRoot`, `npm ci`, Cargo `--locked`, 명시적 산출물 목록과 assertion, 이번 실행이 소유한 process/artifact만 정리하는 정책을 사용한다.
 - release 증거는 현재 source/worktree hash와 핵심 no-replace source hash를 build 시작 전에 고정하고, 같은 실행 체인에서 Portable/NSIS 생성 시각·크기·SHA-256, 설치본 SHA-256, portable/설치본 기동, silent uninstall, registry·설치 폴더 cleanup을 보존한다. verified-delete Accepted Risk를 사용하는 release artifact는 생성 시각이 승인 만료일 안에 있어야 하며 이후 생성본은 재승인 또는 object pinning 없이는 release할 수 없다.

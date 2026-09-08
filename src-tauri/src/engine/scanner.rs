@@ -90,7 +90,11 @@ fn read_segment(path: &Path, start: u64, length: usize) -> std::io::Result<Vec<u
     Ok(buffer)
 }
 
-fn compute_hashes(path: &Path, size: u64) -> std::io::Result<(String, String, String, String)> {
+fn compute_hashes(
+    path: &Path,
+    size: u64,
+    mut cancelled: impl FnMut() -> bool,
+) -> std::io::Result<(String, String, String, String)> {
     let segment = 4096usize;
     let head = read_segment(path, 0, segment)?;
     let tail_start = size.saturating_sub(segment as u64);
@@ -107,6 +111,12 @@ fn compute_hashes(path: &Path, size: u64) -> std::io::Result<(String, String, St
     let mut hasher = Xxh3::new();
     let mut buffer = vec![0u8; 1024 * 1024];
     loop {
+        if cancelled() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Scan cancelled",
+            ));
+        }
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -122,7 +132,8 @@ fn format_time(time: std::time::SystemTime) -> String {
     datetime.format("%Y-%m-%d %H:%M").to_string()
 }
 
-fn build_entry(path: &Path) -> Result<FileEntry, String> {
+fn build_entry(path: &Path, cancelled: impl FnMut() -> bool) -> Result<FileEntry, String> {
+    let identity_before = read_path_metadata_identity(path)?;
     let metadata = std::fs::metadata(path).map_err(|err| err.to_string())?;
     let size = metadata.len();
     let modified = metadata
@@ -135,8 +146,11 @@ fn build_entry(path: &Path) -> Result<FileEntry, String> {
         .unwrap_or_default()
         .to_string();
     let (hash, candidate_hash, head_hash, tail_hash) =
-        compute_hashes(path, size).map_err(|err| err.to_string())?;
+        compute_hashes(path, size, cancelled).map_err(|err| err.to_string())?;
     let identity = read_path_metadata_identity(path)?;
+    if identity != identity_before {
+        return Err("SCAN_IDENTITY_CHANGED".to_string());
+    }
     let id = to_hex(xxh3_128(path.to_string_lossy().as_bytes()));
     Ok(FileEntry {
         id,
@@ -273,6 +287,8 @@ where
     let last_reported = AtomicUsize::new(0);
     let progress_callback = Mutex::new(on_scan_progress);
     let cache_hits = AtomicUsize::new(0);
+    let file_failures = AtomicUsize::new(0);
+    let file_warnings = Mutex::new(Vec::new());
     const BATCH_SIZE: usize = 100;
 
     // 캐시 맵을 Arc로 래핑하여 병렬 스레드에서 공유
@@ -288,6 +304,28 @@ where
             }
 
             let path_str = path.to_string_lossy().to_string();
+            let build_checked = || match build_entry(path, || {
+                if scan_id.is_empty() {
+                    is_scan_cancelled()
+                } else {
+                    is_scan_cancelled_for(scan_id)
+                }
+            }) {
+                Ok(entry) => Some(entry),
+                Err(error) => {
+                    file_failures.fetch_add(1, Ordering::Relaxed);
+                    if let Ok(mut warnings) = file_warnings.lock() {
+                        if warnings.len() < 32 {
+                            warnings.push(format!(
+                                "SCAN_FILE_FAILED: {}: {}",
+                                path.display(),
+                                error
+                            ));
+                        }
+                    }
+                    None
+                }
+            };
 
             // 캐시 히트 확인: modified_time + size가 일치하면 해싱 건너뜀
             let entry = if cache_loaded {
@@ -309,15 +347,15 @@ where
                         Some(cached_entry.entry.clone())
                     } else {
                         // 캐시 미스 — 파일이 변경됨, 재해싱
-                        build_entry(path).ok()
+                        build_checked()
                     }
                 } else {
                     // 캐시에 없는 신규 파일, 해싱 수행
-                    build_entry(path).ok()
+                    build_checked()
                 }
             } else {
                 // 캐시 없음 — Full Scan
-                build_entry(path).ok()
+                build_checked()
             };
 
             // 프로그레스 보고
@@ -382,11 +420,19 @@ where
         memory_mb: hits as u32,
         candidate_pairs: grouping.candidate_pairs,
     };
+    let failed_count = file_failures.load(Ordering::Relaxed);
+    let mut warnings = grouping.warnings;
+    if failed_count > 0 {
+        warnings.push(format!("SCAN_FILES_FAILED: {failed_count}"));
+        if let Ok(details) = file_warnings.into_inner() {
+            warnings.extend(details);
+        }
+    }
     Ok(ScanResult {
         files,
         stats,
-        complete: grouping.complete,
-        warnings: grouping.warnings,
+        complete: grouping.complete && failed_count == 0,
+        warnings,
         scan_id: if scan_id.is_empty() {
             None
         } else {
@@ -408,6 +454,50 @@ pub fn scan_path(root: &Path) -> Result<ScanResult, String> {
 #[cfg(test)]
 mod tests {
     use super::{collect_paths_cancelable, compute_hashes};
+
+    #[test]
+    fn audit2_hash_cancellation_stops_between_chunks() {
+        let root = std::env::temp_dir().join(format!("mdi-audit2-hash-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("large.bin");
+        std::fs::write(&path, vec![1u8; 4 * 1024 * 1024]).unwrap();
+        let mut checks = 0;
+        let result = compute_hashes(&path, 4 * 1024 * 1024, || {
+            checks += 1;
+            checks == 2
+        });
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(checks, 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn audit2_disappeared_file_marks_scan_incomplete() {
+        let root = std::env::temp_dir().join(format!("mdi-audit2-missing-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("vanishing.txt");
+        std::fs::write(&file, b"fixture").unwrap();
+        let mut removed = false;
+        let result = super::scan_path_with_grouping_progress_for(
+            &root,
+            "audit2-missing",
+            |processed, total| {
+                if !removed && processed == 1 && total == 1 {
+                    std::fs::remove_file(&file).unwrap();
+                    removed = true;
+                }
+            },
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert!(!result.complete);
+        assert!(result.files.is_empty());
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning == "SCAN_FILES_FAILED: 1"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn 스캔_수집은_취소되면_전체_파일을_열거하지_않는다() {
@@ -455,9 +545,9 @@ mod tests {
         std::fs::write(&right, &right_bytes).expect("right fixture 생성 실패");
 
         let (left_hash, _, left_head, left_tail) =
-            compute_hashes(&left, left_bytes.len() as u64).expect("left hash 실패");
+            compute_hashes(&left, left_bytes.len() as u64, || false).expect("left hash 실패");
         let (right_hash, _, right_head, right_tail) =
-            compute_hashes(&right, right_bytes.len() as u64).expect("right hash 실패");
+            compute_hashes(&right, right_bytes.len() as u64, || false).expect("right hash 실패");
 
         assert_eq!(left_head, right_head, "fixture의 head hash가 같아야 합니다");
         assert_eq!(left_tail, right_tail, "fixture의 tail hash가 같아야 합니다");

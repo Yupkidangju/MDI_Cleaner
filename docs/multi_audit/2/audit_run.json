@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "turn": 2,
+  "project_root": "C:\\LocalDev\\rust\\MDI_Cleaner",
+  "directory": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2",
+  "source_reports": [
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_01_contract.md",
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_02_reliability.md",
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_03_security.md",
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_04_interaction.md",
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_05_performance.md",
+    "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_06_release.md"
+  ],
+  "final_report": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\final_audit_report_2.md",
+  "created_at_utc": "2026-09-08T01:13:26.796626+00:00"
+}

@@ -1,5 +1,6 @@
 <!-- [v2.1.0-alpha.7] PreviewPane.svelte — 파일 상세 정보 및 미리보기 제공 패널 (한글 주석 및 UTF-8 강제) -->
 <script>
+    import { onDestroy } from "svelte";
     import { cmd } from "../lib/tauri.js";
     import { t } from "../lib/i18n.svelte.js";
     import { createRequestGeneration } from "../lib/request-generation.js";
@@ -14,6 +15,10 @@
     let loading = $state(false);
     let errorMsg = $state("");
     const previewRequests = createRequestGeneration();
+    onDestroy(() => {
+        previewRequests.invalidate();
+        thumbnailDecodeSemaphore.prune();
+    });
 
     // 선택된 항목의 개수에 따른 분기
     let item = $derived(selectedItems.length === 1 ? selectedItems[0] : null);

@@ -1,5 +1,11 @@
 # MDI Cleaner 시스템 의사결정 이력서 (DESIGN_DECISIONS.md)
 
+## 2026-09-08 2차 감사 데이터 보존 결정
+
+존재 확인과 rename 사이 target 생성 경합을 막기 위해 모든 payload 확정을 기존 Windows no-replace helper로 통합했다. 캐시 replacement는 의도된 동작으로 별도 유지한다. rollback은 대상 객체의 소유권을 증명하지 못하면 양쪽 파일을 보존한다. 완전한 parent/child object pinning과 recycle 경계는 별도 미해결이며 이번 변경만으로 안전 PASS를 선언하지 않는다.
+
+close는 신규 admission 차단과 ACK+terminal 공통 deadline을 갖는다. 요청 실패 시 기존 job 추적을 남기고 admission을 다시 연다. package payload hash 불일치를 임의 metadata 변환으로 정당화하지 않고 증명 전 실패로 취급한다.
+
 이 문서는 **MDI Cleaner**의 설계 및 개발 과정에서 발생한 핵심 아키텍처적 의사결정(Design Decisions)과 대안 분석, 그리고 기각 사유를 상세히 기록한 문서(Source of Truth)다.
 
 ---

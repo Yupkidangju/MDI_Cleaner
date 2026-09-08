@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "run_directory": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2",
+  "reports": [
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_01_contract.md",
+      "sha256": "bfc7fa83597a5b69806bc2dc5b00b1d3ada0e5d811080a1b83f13550e5b47120",
+      "size": 42609,
+      "sealed_at_utc": "2026-09-08T01:42:42.463229+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_02_reliability.md",
+      "sha256": "1f4e705fd563a02e83e425a788217c6b4cb932524f9441374dbdc5c54aae7ceb",
+      "size": 48148,
+      "sealed_at_utc": "2026-09-08T01:40:24.152592+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_03_security.md",
+      "sha256": "5a969bd266f635c5700dd43f49f1674f03b43e79356f977fabf53eae4934b43a",
+      "size": 26472,
+      "sealed_at_utc": "2026-09-08T01:39:34.030751+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_03_security_supplement_1.md",
+      "sha256": "81a51e29e0803b2fc1e38b66e1dbbd244b8d89a71e023beeced8696694899539",
+      "size": 6638,
+      "sealed_at_utc": "2026-09-08T01:41:24.050687+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_04_interaction.md",
+      "sha256": "77e2a07ffb9de5ba3ef3913cb034d56877d4f276c46c96f12dc73e74fbd84db0",
+      "size": 54627,
+      "sealed_at_utc": "2026-09-08T01:44:40.962443+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_04_interaction_supplement_1.md",
+      "sha256": "8f2800d247c94f32dbb7fa3f2dba29f9957493697be99d15dd01709a2c299af7",
+      "size": 7027,
+      "sealed_at_utc": "2026-09-08T01:48:22.320932+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_05_performance.md",
+      "sha256": "4e210b4bb7879664172f5bf5e8b0ac9182e344e38895dfce9c069928098889e7",
+      "size": 29018,
+      "sealed_at_utc": "2026-09-08T01:41:24.048134+00:00"
+    },
+    {
+      "path": "C:\\LocalDev\\rust\\MDI_Cleaner\\docs\\multi_audit\\2\\sub_audit_06_release.md",
+      "sha256": "b4bb8156895990d0feb181bd60bbdd8a668cd74e4e6697bbff96227233160cf5",
+      "size": 32245,
+      "sealed_at_utc": "2026-09-08T01:38:51.984387+00:00"
+    }
+  ],
+  "missing_source_reports": [],
+  "finalized_at_utc": "2026-09-08T01:49:09.345593+00:00"
+}

@@ -53,7 +53,7 @@ try {
     $positiveEvidence = Join-Path $Evidence 'package-smoke-positive'
     & (Join-Path $PSScriptRoot 'test-package-smoke.ps1') -PortablePath $Portable -InstallerPath $Installer -EvidenceDir $positiveEvidence
     $positive = Get-Content -LiteralPath (Join-Path $positiveEvidence 'result.json') -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($positive.status -ne 'passed' -or -not $positive.portableStarted -or -not $positive.installedStarted -or -not $positive.registryRemoved -or -not $positive.installDirectoryRemoved -or -not $positive.installedExeSha256 -or $positive.installedExeSize -ne $positive.portableSize) {
+    if ($positive.status -ne 'passed' -or $positive.uninstallExitCode -ne 0 -or $positive.uninstallError -or -not $positive.portableStarted -or -not $positive.installedStarted -or -not $positive.registryRemoved -or -not $positive.installDirectoryRemoved -or -not $positive.installedExeSha256 -or $positive.installedExeSize -ne $positive.portableSize) {
         throw 'R14 positive package smoke invalid'
     }
     $result.positiveSmoke = $positive
@@ -68,7 +68,7 @@ try {
         $injectedFailureThrown = $true
     }
     $injected = Get-Content -LiteralPath (Join-Path $failureEvidence 'result.json') -Raw -Encoding utf8 | ConvertFrom-Json
-    if (-not $injectedFailureThrown -or -not $injected.expectedFailureObserved -or -not $injected.registryRemoved -or -not $injected.installDirectoryRemoved) {
+    if (-not $injectedFailureThrown -or -not $injected.expectedFailureObserved -or $injected.uninstallExitCode -ne 0 -or $injected.uninstallError -or -not $injected.registryRemoved -or -not $injected.installDirectoryRemoved) {
         throw 'R14 injected-failure package cleanup invalid'
     }
     $result.injectedFailureSmoke = $injected

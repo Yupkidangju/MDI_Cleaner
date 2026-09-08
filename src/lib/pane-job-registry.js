@@ -2,6 +2,7 @@ export function createPaneJobRegistry(maxJobs = 8, options = {}) {
   const jobsByOwner = new Map();
   const jobsById = new Map();
   const subscribers = new Map();
+  const closingTabs = new Set();
   const maxTerminal = options.maxTerminal ?? 64;
   const terminalTtlMs = options.terminalTtlMs ?? 10 * 60 * 1000;
   const now = options.now ?? (() => Date.now());
@@ -42,7 +43,8 @@ export function createPaneJobRegistry(maxJobs = 8, options = {}) {
     start(ownerKey, jobId, type = "file") {
       const current = jobsByOwner.get(ownerKey);
       prune();
-      if (!ownerKey || !jobId || isActive(current)) return false;
+      const tabId = ownerKey?.slice(0, ownerKey.lastIndexOf(":"));
+      if (!ownerKey || !jobId || closingTabs.has(tabId) || isActive(current) || jobsById.has(jobId)) return false;
       if ([...jobsByOwner.values()].filter(isActive).length >= maxJobs) return false;
       const snapshot = { ownerKey, jobId, type, status: "running", cancelling: false, progress: null, errors: [] };
       jobsByOwner.set(ownerKey, snapshot);
@@ -100,6 +102,7 @@ export function createPaneJobRegistry(maxJobs = 8, options = {}) {
       return true;
     },
     requestTabClose(tabId) {
+      closingTabs.add(tabId);
       const jobs = ["left", "right"]
         .map((side) => jobsByOwner.get(`${tabId}:${side}`))
         .filter(isActive);
@@ -107,6 +110,9 @@ export function createPaneJobRegistry(maxJobs = 8, options = {}) {
       return jobs;
     },
     detachTab(tabId) {
+      if (["left", "right"].some((side) => isActive(jobsByOwner.get(`${tabId}:${side}`)))) {
+        throw new Error(`JOB_ACTIVE_AT_DETACH: ${tabId}`);
+      }
       for (const side of ["left", "right"]) {
         const ownerKey = `${tabId}:${side}`;
         const job = jobsByOwner.get(ownerKey);
@@ -123,6 +129,8 @@ export function createPaneJobRegistry(maxJobs = 8, options = {}) {
       return isActive(job) ? job.jobId : "";
     },
     snapshotOwner(ownerKey) { prune(); return jobsByOwner.get(ownerKey) || null; },
+    releaseTabClose(tabId) { closingTabs.delete(tabId); },
+    blockTabAdmission(tabId) { closingTabs.add(tabId); },
     snapshotJob(jobId) { prune(); return jobsById.get(jobId) || null; },
     waitForTerminal(jobId, timeoutMs = 15_000) {
       prune();

@@ -367,7 +367,7 @@ test("ZIP 자원 한도는 대규모 metadata 할당보다 먼저 적용되고 �
   const metadataAllocation = main.indexOf("Vec::with_capacity(archive.len().min(ARCHIVE_LIMITS.max_entries))");
   assert.ok(countGuard >= 0 && metadataAllocation > countGuard);
   assert.match(main, /MAX_ARCHIVE_INPUT_BYTES/);
-  assert.match(main, /rename\(to_long_path\(&staging\), to_long_path\(&final_root\)\)/);
+  assert.match(main, /rename_no_replace\(&staging, &final_root\)/);
 });
 
 test("10만 항목 디렉터리 조회는 blocking worker에서 실행된다", async () => {

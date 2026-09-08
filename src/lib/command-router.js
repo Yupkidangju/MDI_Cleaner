@@ -38,7 +38,7 @@ export function isEditableShortcutTarget(target) {
 }
 
 export function isModalShortcutSuspended(documentLike = globalThis.document) {
-  return Boolean(documentLike?.querySelector?.('[aria-modal="true"]'));
+  return Boolean(documentLike?.querySelector?.('[aria-modal="true"]') || documentLike?.querySelector?.('[role="menu"]'));
 }
 
 export const commandRouter = createCommandRouter();

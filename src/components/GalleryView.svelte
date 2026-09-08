@@ -1,6 +1,6 @@
 <!-- [v2.1.0-alpha.7] GalleryView.svelte — 격자형 이미지 갤러리 뷰 컴포넌트 (한글 주석 및 UTF-8 강제) -->
 <script>
-    import { onMount } from "svelte";
+    import { onMount, onDestroy } from "svelte";
     import { cmd } from "../lib/tauri.js";
     import { t } from "../lib/i18n.svelte.js";
     import { computeVirtualGalleryWindow } from "../lib/virtual-gallery.js";
@@ -39,6 +39,22 @@
     const cacheOrder = [];
     let visibleVersionKeys = new Set();
     let activeRequests = 0;
+    let disposed = false;
+    onDestroy(() => {
+        disposed = true;
+        visibleVersionKeys.clear();
+        requestQueue.length = 0;
+        queuedKeys.clear();
+        thumbnailDecodeSemaphore.prune();
+    });
+    $effect(() => {
+        const next = Math.max(0, Math.min(focusedIndex, files.length - 1));
+        if (next !== focusedIndex) {
+            focusedIndex = next;
+            scrollTop = scrollTopForVirtualIndex({ index: next, rowHeight: ROW_HEIGHT, columnCount, viewportHeight, scrollTop });
+            if (viewport) viewport.scrollTop = scrollTop;
+        }
+    });
 
     let columnCount = $derived(Math.max(1, Math.floor((viewportWidth - 32) / CELL_WIDTH)));
     let virtualWindow = $derived(computeVirtualGalleryWindow({
@@ -76,7 +92,7 @@
     }
 
     function drainThumbnailQueue() {
-        while (activeRequests < MAX_THUMBNAIL_CONCURRENCY && requestQueue.length > 0) {
+        while (!disposed && activeRequests < MAX_THUMBNAIL_CONCURRENCY && requestQueue.length > 0) {
             const { file, key } = requestQueue.shift();
             queuedKeys.delete(key);
             activeKeys.add(key);
@@ -156,6 +172,7 @@
             columnCount,
         });
         focusedIndex = next;
+        if (files[next] && (!event.ctrlKey || event.shiftKey)) onItemClick(files[next], event);
         const nextScrollTop = scrollTopForVirtualIndex({
             index: next,
             rowHeight: ROW_HEIGHT,

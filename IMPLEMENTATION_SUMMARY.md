@@ -1,5 +1,9 @@
 # MDI Cleaner 시스템 구현 요약서 (IMPLEMENTATION_SUMMARY.md)
 
+## 2026-09-08 2차 통합 감사 수정 현황
+
+수정 범위·각 finding 판정·실행 및 미실행 경계는 `docs/multi_audit/2/remediation_plan.md`와 `remediation_evidence.md`가 정본이다. no-replace/root mutation, ZIP namespace, scan 누락·취소, close admission/deadline, 검색/thumbnail/keyboard와 package cleanup에 변경이 있다. 전체 감사 판정은 HOLD를 유지하며 이전 exact-artifact 승인은 새 source에 전이하지 않는다.
+
 이 문서는 **MDI Cleaner**의 전체 런타임 동작 메커니즘, 파일별 아키텍처적 책임, 시스템 분해 정보 및 구현 순서를 기술하여, 신규 개발자가 추가 회의 없이 기능 구현에 나설 수 있도록 이정표를 제시하는 가이드라인(Source of Truth)이다.
 
 ---

@@ -188,6 +188,9 @@ fn begin_archive_job(job_id: &str) -> Result<(), String> {
     if jobs.contains_key(job_id) {
         return Err("같은 작업 ID의 압축 작업이 이미 실행 중입니다".to_string());
     }
+    if jobs.len() >= 8 {
+        return Err("ARCHIVE_JOB_LIMIT_REACHED".to_string());
+    }
     jobs.insert(job_id.to_string(), false);
     Ok(())
 }
@@ -403,7 +406,7 @@ async fn search_files(window: Window, criteria: SearchCriteria) -> Result<Search
         });
     }
 
-    reset_search_cancel(&criteria.search_id);
+    // 시작 전에 도착한 취소를 지우지 않는다. 검색 ID는 요청마다 새로 발급한다.
     let cleanup_search_id = criteria.search_id.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let mut state = SearchWalkState {
@@ -1282,6 +1285,9 @@ fn begin_file_op_job(job_id: &str) -> Result<(), String> {
     if jobs.contains_key(job_id) {
         return Err("FILE_OP_JOB_DUPLICATE".to_string());
     }
+    if jobs.len() >= 8 {
+        return Err("FILE_OP_JOB_LIMIT_REACHED".to_string());
+    }
     jobs.insert(job_id.to_string(), false);
     Ok(())
 }
@@ -1722,7 +1728,7 @@ fn copy_dir_staged_with_progress(
         if is_file_op_cancelled_for(job_id) {
             return Err("FILE_OP_CANCELLED_BEFORE_COMMIT".to_string());
         }
-        std::fs::rename(to_long_path(&staging), to_long_path(dst))
+        rename_no_replace(&staging, dst)
             .map_err(|e| format_fs_error(&e, &dst.to_string_lossy()))?;
         Ok(bytes)
     });
@@ -1818,10 +1824,16 @@ where
 }
 
 #[tauri::command]
-fn delete_verified_items(items: Vec<VerifiedDeleteItem>) -> Result<VerifiedDeleteResult, String> {
-    Ok(delete_verified_items_with(&items, |path| {
-        trash::delete(path).map_err(|error| error.to_string())
-    }))
+async fn delete_verified_items(
+    items: Vec<VerifiedDeleteItem>,
+) -> Result<VerifiedDeleteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        delete_verified_items_with(&items, |path| {
+            trash::delete(path).map_err(|error| error.to_string())
+        })
+    })
+    .await
+    .map_err(|error| format!("VERIFIED_DELETE_WORKER_FAILED: {error}"))
 }
 
 // [v2.0.0] 파일 작업 진행 이벤트 페이로드 — 바이트 기반 진행률
@@ -2208,14 +2220,6 @@ fn is_cross_device_error(error: &std::io::Error) -> bool {
     error.raw_os_error().is_some_and(is_cross_device_error_code)
 }
 
-fn remove_copied_target(path: &Path, is_dir: bool) {
-    if is_dir {
-        let _ = std::fs::remove_dir_all(to_long_path(path));
-    } else {
-        let _ = std::fs::remove_file(to_long_path(path));
-    }
-}
-
 fn finalize_cross_volume_move(
     source: &Path,
     target: &Path,
@@ -2226,11 +2230,9 @@ fn finalize_cross_volume_move(
     let source_digest_after = path_digest(source, || is_file_op_cancelled_for(job_id))?;
     let target_digest = path_digest(target, || is_file_op_cancelled_for(job_id))?;
     if source_digest_before != source_digest_after || source_digest_before != target_digest {
-        remove_copied_target(target, is_dir);
         return Err("MOVE_SOURCE_OR_TARGET_IDENTITY_CHANGED".to_string());
     }
     if is_file_op_cancelled_for(job_id) {
-        remove_copied_target(target, is_dir);
         return Err("FILE_OP_CANCELLED_BEFORE_SOURCE_DELETE".to_string());
     }
     let delete_result = if is_dir {
@@ -2428,14 +2430,15 @@ fn move_files_sync(
             }
         }
 
-        let src_long = to_long_path(&src);
-        let target_long = to_long_path(&target);
-
-        // 같은 볼륨이면 rename (즉시), 아니면 copy + delete
-        match std::fs::rename(&src_long, &target_long) {
+        if is_protected_root(&src) {
+            result.errors.push("PROTECTED_ROOT_MUTATION".to_string());
+            continue;
+        }
+        let size = count_total_bytes_for(std::slice::from_ref(&src), &job_id)?;
+        // 모든 payload 확정은 존재 검사 이후의 경합에서도 기존 대상을 보존한다.
+        match rename_no_replace(&src, &target) {
             Ok(()) => {
                 // rename 성공 (같은 볼륨) — 즉시 완료
-                let size = src.metadata().map(|m| m.len()).unwrap_or(0);
                 result.success += 1;
                 result.total_bytes += size;
                 bytes_done += size;
@@ -2577,6 +2580,11 @@ fn rename_item(path: String, new_name: String) -> Result<String, String> {
 
     let target = parent.join(&new_name);
 
+    if is_protected_root(&src) {
+        return Err("PROTECTED_ROOT_MUTATION".to_string());
+    }
+    let target = validate_ipc_path(&path_for_webview(&target), false)?;
+
     // 동일 이름 확인
     if src == target {
         return Ok(path_for_webview(&target));
@@ -2587,10 +2595,7 @@ fn rename_item(path: String, new_name: String) -> Result<String, String> {
         return Err(format!("⚠️ 이미 동일한 이름이 존재합니다: {}", new_name));
     }
 
-    let src_long = to_long_path(&src);
-    let target_long = to_long_path(&target);
-
-    std::fs::rename(&src_long, &target_long).map_err(|e| format_fs_error(&e, &path))?;
+    rename_no_replace(&src, &target).map_err(|e| format_fs_error(&e, &path))?;
 
     Ok(path_for_webview(&target))
 }
@@ -3466,6 +3471,7 @@ impl ArchiveEventThrottle {
 #[serde(rename_all = "camelCase")]
 struct ArchiveEnumerationProgress {
     job_id: String,
+    operation: String,
     items_done: usize,
     bytes_discovered: u64,
     current_name: String,
@@ -3474,6 +3480,7 @@ struct ArchiveEnumerationProgress {
 fn emit_archive_enumeration_progress(
     window: &Window,
     job_id: &str,
+    operation: &str,
     items_done: usize,
     bytes_discovered: u64,
     current_name: &Path,
@@ -3482,6 +3489,7 @@ fn emit_archive_enumeration_progress(
         "archive-enumeration-progress",
         ArchiveEnumerationProgress {
             job_id: job_id.to_string(),
+            operation: operation.to_string(),
             items_done,
             bytes_discovered,
             current_name: path_for_webview(current_name),
@@ -3663,6 +3671,7 @@ async fn compress_files(
                     emit_archive_enumeration_progress(
                         &window,
                         &job_id,
+                        "compress",
                         items_done,
                         bytes_discovered,
                         current_name,
@@ -3713,8 +3722,10 @@ async fn compress_files(
             let marker = archive_marker_path(&temp, false)?;
             std::fs::remove_file(to_long_path(&marker))
                 .map_err(|error| format!("ARCHIVE_OWNER_MARKER_REMOVE_FAILED: {}", error))?;
-            std::fs::rename(to_long_path(&temp), to_long_path(&target))
-                .map_err(|e| format!("압축 파일 확정 실패: {}", e))?;
+            if is_archive_cancelled(&job_id) {
+                return Err("ARCHIVE_CANCELLED".to_string());
+            }
+            rename_no_replace(&temp, &target).map_err(|e| format!("압축 파일 확정 실패: {}", e))?;
             emit_archive_progress(
                 &window,
                 &job_id,
@@ -3746,6 +3757,62 @@ async fn compress_files(
     .map_err(|e| format!("비동기 압축 스레드 대기 오류: {}", e));
     finish_archive_job(&cleanup_job_id);
     result?
+}
+
+#[derive(Default)]
+struct ArchiveNamespace {
+    entries: HashMap<String, bool>,
+    parents: std::collections::HashSet<String>,
+    lookups: usize,
+}
+
+fn validate_archive_payload_name(
+    names: &mut ArchiveNamespace,
+    name: &str,
+    directory: bool,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<(), String> {
+    if cancelled() {
+        return Err("ARCHIVE_CANCELLED".to_string());
+    }
+    let normalized = name.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err("ARCHIVE_UNSAFE_PATH".to_string());
+    }
+    let parts: Vec<_> = normalized.trim_end_matches('/').split('/').collect();
+    if parts.iter().any(|part| {
+        part.is_empty()
+            || *part == "."
+            || *part == ".."
+            || part.ends_with([' ', '.'])
+            || part.contains([':', '\0'])
+    }) {
+        return Err("ARCHIVE_UNSAFE_PATH".to_string());
+    }
+    let key = parts.join("/").to_lowercase();
+    names.lookups += 1;
+    if names.entries.contains_key(&key) {
+        return Err("ARCHIVE_PATH_COLLISION".to_string());
+    }
+    let mut parents = Vec::with_capacity(parts.len().saturating_sub(1));
+    for index in 1..parts.len() {
+        if cancelled() {
+            return Err("ARCHIVE_CANCELLED".to_string());
+        }
+        let parent = parts[..index].join("/").to_lowercase();
+        names.lookups += 1;
+        if names.entries.get(&parent) == Some(&false) {
+            return Err("ARCHIVE_PATH_COLLISION".to_string());
+        }
+        parents.push(parent);
+    }
+    names.lookups += 1;
+    if !directory && names.parents.contains(&key) {
+        return Err("ARCHIVE_PATH_COLLISION".to_string());
+    }
+    names.parents.extend(parents);
+    names.entries.insert(key, directory);
+    Ok(())
 }
 
 #[tauri::command]
@@ -3792,11 +3859,13 @@ async fn extract_zip(
             return Err("이전 압축 해제 임시 폴더가 남아 있습니다".to_string());
         }
 
+        let mut staging_owned = false;
         let result = (|| -> Result<FileOpResult, String> {
             let mut metadata = Vec::with_capacity(archive.len().min(ARCHIVE_LIMITS.max_entries));
             let mut enumeration_throttle =
                 ArchiveEventThrottle::new(std::time::Duration::from_millis(150));
             let mut bytes_discovered = 0u64;
+            let mut payload_names = ArchiveNamespace::default();
             for i in 0..archive.len() {
                 if is_archive_cancelled(&job_id) {
                     return Err("ARCHIVE_CANCELLED".to_string());
@@ -3804,6 +3873,12 @@ async fn extract_zip(
                 let entry = archive
                     .by_index(i)
                     .map_err(|e| format!("압축 파일 목록 추출 실패: {}", e))?;
+                validate_archive_payload_name(
+                    &mut payload_names,
+                    entry.name(),
+                    entry.is_dir(),
+                    || is_archive_cancelled(&job_id),
+                )?;
                 bytes_discovered = bytes_discovered
                     .checked_add(entry.size())
                     .ok_or_else(|| "ARCHIVE_RESOURCE_LIMIT: 총 해제 크기 오버플로".to_string())?;
@@ -3817,6 +3892,7 @@ async fn extract_zip(
                     emit_archive_enumeration_progress(
                         &window,
                         &job_id,
+                        "extract",
                         i + 1,
                         bytes_discovered,
                         entry.enclosed_name().unwrap_or_else(|| Path::new("")),
@@ -3827,9 +3903,9 @@ async fn extract_zip(
             ensure_archive_free_space(&dest, total_bytes)?;
             emit_archive_progress(&window, &job_id, "extract", "", 0, total_bytes, false);
 
-            std::fs::create_dir_all(to_long_path(&staging))
+            std::fs::create_dir(to_long_path(&staging))
                 .map_err(|e| format!("임시 폴더 생성 실패: {}", e))?;
-            write_archive_owner_marker(&staging, true, std::process::id())?;
+            staging_owned = true;
             let mut bytes_done = 0u64;
             let mut success = 0u32;
             let mut event_throttle =
@@ -3843,7 +3919,7 @@ async fn extract_zip(
                     .map_err(|e| format!("압축 파일 목록 추출 실패: {}", e))?;
                 let relative = match entry.enclosed_name() {
                     Some(path) => path.to_path_buf(),
-                    None => continue,
+                    None => return Err("ARCHIVE_UNSAFE_PATH".to_string()),
                 };
                 let outpath = staging.join(&relative);
                 if entry.is_dir() {
@@ -3854,7 +3930,10 @@ async fn extract_zip(
                         std::fs::create_dir_all(to_long_path(parent))
                             .map_err(|e| format!("압축 해제 부모 경로 생성 실패: {}", e))?;
                     }
-                    let mut outfile = File::create(to_long_path(&outpath))
+                    let mut outfile = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(to_long_path(&outpath))
                         .map_err(|e| format!("압축 해제 파일 생성 실패: {}", e))?;
                     let mut buffer = [0u8; 64 * 1024];
                     loop {
@@ -3894,10 +3973,10 @@ async fn extract_zip(
                     success += 1;
                 }
             }
-            let marker = archive_marker_path(&staging, true)?;
-            std::fs::remove_file(to_long_path(&marker))
-                .map_err(|error| format!("ARCHIVE_OWNER_MARKER_REMOVE_FAILED: {}", error))?;
-            std::fs::rename(to_long_path(&staging), to_long_path(&final_root))
+            if is_archive_cancelled(&job_id) {
+                return Err("ARCHIVE_CANCELLED".to_string());
+            }
+            rename_no_replace(&staging, &final_root)
                 .map_err(|error| format!("압축 해제 결과 확정 실패: {}", error))?;
             emit_archive_progress(
                 &window,
@@ -3918,7 +3997,9 @@ async fn extract_zip(
                 completed_paths: vec![path_for_webview(&final_root)],
             })
         })();
-        let _ = std::fs::remove_dir_all(to_long_path(&staging));
+        if staging_owned {
+            let _ = std::fs::remove_dir_all(to_long_path(&staging));
+        }
         result
     })
     .await
@@ -3988,6 +4069,9 @@ fn main() {
     }
     run_tauri();
 }
+
+#[cfg(test)]
+mod audit2_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4066,6 +4150,28 @@ mod tests {
         assert!(poisoned.is_err());
         let _recovered = GrantTestIsolation::acquire();
         assert!(!GRANT_TEST_LOCK.is_poisoned());
+    }
+
+    #[test]
+    fn audit2_rename_protects_grant_root_and_allows_child() {
+        let _isolation = GrantTestIsolation::acquire();
+        let root = std::env::temp_dir().join(format!("mdi-audit2-rename-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        register_external_root(canonical.clone()).unwrap();
+        std::fs::write(root.join("child"), b"keep").unwrap();
+        assert!(
+            super::rename_item(path_for_webview(&canonical), "outside".into())
+                .unwrap_err()
+                .contains("PROTECTED_ROOT")
+        );
+        assert!(
+            super::rename_item(path_for_webview(&canonical.join("child")), "renamed".into())
+                .is_ok()
+        );
+        assert_eq!(std::fs::read(root.join("renamed")).unwrap(), b"keep");
+        revoke_external_root_canonical(&canonical).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(all(windows, feature = "physical-tests"))]
